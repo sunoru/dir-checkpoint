@@ -1,22 +1,22 @@
 use std::{fmt::Debug, path::PathBuf};
 
-use crate::{Checkpoint, StatCheckpoint, error::Result};
+use crate::{Checkpoint, error::Result};
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangeKind {
-    Created,
+    Created { is_dir: bool },
     Modified,
-    Deleted,
+    Deleted { is_dir: bool },
     Renamed { from: PathBuf },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
-    pub file: PathBuf,
     pub kind: ChangeKind,
+    pub file: PathBuf,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ExactDiff;
 
 impl Iterator for ExactDiff {
@@ -33,10 +33,7 @@ pub enum DiffKind {
 }
 
 #[derive(Debug)]
-pub struct DiffBase<T> {
+pub struct Diff {
     pub kind: DiffKind,
-    pub new_checkpoint: T,
+    pub new_checkpoint: Checkpoint,
 }
-
-pub type Diff = DiffBase<Checkpoint>;
-pub type StatDiff = DiffBase<StatCheckpoint>;
