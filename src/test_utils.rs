@@ -4,7 +4,7 @@ use std::{
     sync::LazyLock,
 };
 
-use crate::{Change, ChangeKind, Checkpoint, Diff, DiffKind, Error, LiveWatcher, Watcher};
+use crate::{Change, ChangeKind, Checkpoint, Diff, Error, StatCheckpoint};
 
 #[derive(Debug)]
 pub struct Scenario {
@@ -13,68 +13,50 @@ pub struct Scenario {
     pub expected_changes: Vec<Change>,
 }
 
-pub trait TestWatcher: Sized {
-    type Checkpoint;
-    type Diff;
-    fn open(path: impl AsRef<Path>) -> Result<Self, Error>;
-    fn checkpoint(&self) -> Self::Checkpoint;
-    fn diff(&self, checkpoint: &Self::Checkpoint) -> Result<Self::Diff, Error>;
-    // extract data from a diff
-    fn get_changes(diff: &Self::Diff) -> Vec<Change>;
-    fn get_new_checkpoint(diff: &Self::Diff) -> Self::Checkpoint;
+pub trait TestCheckpoint: Sized {
+    fn capture(path: impl AsRef<Path>) -> Result<Self, Error>;
+    fn diff(&self, since: &Self) -> Result<Diff, Error>;
 }
 
-macro_rules! test_watcher {
-    ($watcher:ty, $checkpoint:ty, $diff:ty) => {
-        impl TestWatcher for $watcher {
-            type Checkpoint = $checkpoint;
-            type Diff = $diff;
-
-            fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
-                <$watcher>::open(path)
+macro_rules! test_checkpoint {
+    ($checkpoint:ty) => {
+        impl TestCheckpoint for $checkpoint {
+            fn capture(path: impl AsRef<Path>) -> Result<Self, Error> {
+                <$checkpoint>::capture(path)
             }
 
-            fn checkpoint(&self) -> Self::Checkpoint {
-                self.checkpoint()
-            }
-
-            fn diff(&self, checkpoint: &Self::Checkpoint) -> Result<Self::Diff, Error> {
-                self.diff(checkpoint)
-            }
-
-            fn get_changes(diff: &Self::Diff) -> Vec<Change> {
-                if let DiffKind::Exact(diff) = &diff.kind {
-                    diff.clone().map(|c| c.unwrap()).collect()
-                } else {
-                    panic!("not an exact diff");
-                }
-            }
-
-            fn get_new_checkpoint(diff: &Self::Diff) -> Self::Checkpoint {
-                diff.new_checkpoint.clone()
+            fn diff(&self, since: &Self) -> Result<Diff, Error> {
+                self.diff(since)
             }
         }
     };
 }
 
-test_watcher!(Watcher, Checkpoint, Diff);
-test_watcher!(LiveWatcher, Checkpoint, Diff);
+test_checkpoint!(Checkpoint);
+test_checkpoint!(StatCheckpoint);
 
-pub fn run_scenario<W: TestWatcher>(scenario: Scenario) {
+fn get_exact_changes(diff: Diff) -> Vec<Change> {
+    let Diff::Exact(changes) = diff else {
+        panic!("not an exact diff");
+    };
+    changes.into_iter().map(Result::unwrap).collect()
+}
+
+pub fn run_scenario<C: TestCheckpoint>(scenario: Scenario) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     std::env::set_current_dir(path).unwrap();
     (scenario.setup)();
-    let watcher = W::open(path).unwrap();
-    let checkpoint0 = watcher.checkpoint();
+    let checkpoint0 = C::capture(path).unwrap();
     (scenario.ops)();
-    let diff = watcher.diff(&checkpoint0).unwrap();
-    let changes = W::get_changes(&diff);
+    let checkpoint1 = C::capture(path).unwrap();
+    let diff = checkpoint1.diff(&checkpoint0).unwrap();
+    let changes = get_exact_changes(diff);
     assert_eq!(changes, scenario.expected_changes);
-    let checkpoint1 = W::get_new_checkpoint(&diff);
-    let diff = watcher.diff(&checkpoint1).unwrap();
-    let changes = W::get_changes(&diff);
-    assert!(changes.is_empty());
+    let new_checkpoint = C::capture(path).unwrap();
+    let new_diff = new_checkpoint.diff(&checkpoint1).unwrap();
+    let new_changes = get_exact_changes(new_diff);
+    assert!(new_changes.is_empty());
 }
 
 pub fn create_dir(path: impl AsRef<Path>) -> std::io::Result<()> {

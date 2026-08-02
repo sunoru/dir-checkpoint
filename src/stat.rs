@@ -1,83 +1,49 @@
-use crate::{Watcher, diff::DiffKind, error::Result};
+use std::{collections::HashMap, path::Path};
+
+use crate::{
+    backend::{FileId, RawMtime},
+    diff::Diff,
+    error::Result,
+};
 
 #[derive(Debug, Clone)]
-pub struct StatCheckpoint {}
+struct StatEntry {
+    file_id: FileId,
+    mtime: RawMtime,
+}
+
+#[derive(Debug, Clone)]
+pub struct StatCheckpoint {
+    entries: HashMap<FileId, StatEntry>,
+}
 
 impl StatCheckpoint {
     pub fn to_bytes(&self) -> Vec<u8> {
         todo!()
     }
 
-    pub fn from_bytes(_bytes: &[u8]) -> Self {
-        todo!()
-    }
-}
-
-impl Watcher {
-    pub fn stat_checkpoint(&self) -> StatCheckpoint {
+    pub fn from_bytes(_bytes: &[u8]) -> Result<Self> {
         todo!()
     }
 
-    pub fn stat_diff(&self, _checkpoint: &StatCheckpoint) -> Result<StatDiff> {
+    pub fn capture(_path: impl AsRef<Path>) -> Result<Self> {
         todo!()
     }
-}
 
-#[derive(Debug)]
-pub struct StatDiff {
-    pub kind: DiffKind,
-    pub new_checkpoint: StatCheckpoint,
+    pub fn diff(&self, _since: &Self) -> Result<Diff> {
+        todo!()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
-    use crate::{
-        Change,
-        test_utils::{
-            EXAMPLE_CHANGES, Scenario, TestWatcher, example_setup, make_changes, run_scenario,
-        },
-    };
-
-    #[derive(Debug)]
-    struct TestStatWatcher(Watcher);
-
-    impl TestWatcher for TestStatWatcher {
-        type Checkpoint = StatCheckpoint;
-        type Diff = StatDiff;
-
-        fn open(path: impl AsRef<Path>) -> Result<Self> {
-            Ok(TestStatWatcher(Watcher::open(path)?))
-        }
-
-        fn checkpoint(&self) -> Self::Checkpoint {
-            self.0.stat_checkpoint()
-        }
-
-        fn diff(&self, checkpoint: &Self::Checkpoint) -> Result<Self::Diff> {
-            self.0.stat_diff(checkpoint)
-        }
-
-        fn get_changes(diff: &Self::Diff) -> Vec<Change> {
-            if let DiffKind::Exact(diff) = &diff.kind {
-                diff.clone().map(|c| c.unwrap()).collect()
-            } else {
-                panic!("not an exact diff");
-            }
-        }
-
-        fn get_new_checkpoint(diff: &Self::Diff) -> Self::Checkpoint {
-            diff.new_checkpoint.clone()
-        }
-    }
+    use crate::test_utils::{EXAMPLE_CHANGES, Scenario, example_setup, make_changes, run_scenario};
 
     #[test]
-    fn test_watcher() {
-        println!("test_watcher");
-        run_scenario::<TestStatWatcher>(Scenario {
+    fn test_checkpoint() {
+        run_scenario::<StatCheckpoint>(Scenario {
             setup: || {
                 example_setup().unwrap();
             },

@@ -27,13 +27,7 @@ impl Iterator for ExactDiff {
 }
 
 #[derive(Debug)]
-pub enum DiffKind {
+pub enum Diff {
     Exact(ExactDiff),
     Unknown,
-}
-
-#[derive(Debug)]
-pub struct Diff {
-    pub kind: DiffKind,
-    pub new_checkpoint: Checkpoint,
 }
