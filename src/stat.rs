@@ -6,15 +6,47 @@ use std::{
     sync::Arc,
 };
 
-use cap_std::fs::FileType;
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, FileType},
+};
 use self_cell::self_cell;
 
 use crate::{
     Change, ChangeKind, ExactDiff,
     diff::ExactDiffInner,
     error::Result,
-    stat::backend::{FileId, RawMtime, walk_dir},
+    stat::backend::{FileId, RawMtime},
 };
+
+trait WalkDirCallback: FnMut(PathBuf, FileId, RawMtime, FileType) -> Result<()> {}
+impl<T: FnMut(PathBuf, FileId, RawMtime, FileType) -> Result<()>> WalkDirCallback for T {}
+
+fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()> {
+    for entry in dir.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let path = prefix.join(&name);
+        let meta = dir.symlink_metadata(&name)?;
+        let (file_id, mtime) = backend::get_id_mtime(&meta)?;
+        let file_type = meta.file_type();
+        if file_type.is_dir() {
+            cb(path.clone(), file_id, mtime, file_type)?;
+            let subdir = dir.open_dir(name)?;
+            scan(&subdir, path, cb)?;
+        } else {
+            cb(path, file_id, mtime, file_type)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<()> {
+    let root = Dir::open_ambient_dir(path, ambient_authority())?;
+    scan(&root, PathBuf::new(), &mut cb)?;
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct StatEntry {
