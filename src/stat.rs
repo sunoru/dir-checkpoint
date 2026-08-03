@@ -1,23 +1,77 @@
-use std::{collections::HashMap, path::Path};
+mod backend;
+
+use std::{
+    collections::{HashMap, hash_map},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use cap_std::fs::FileType;
+use self_cell::self_cell;
 
 use crate::{
-    backend::{FileId, RawMtime},
-    diff::Diff,
+    Change, ChangeKind, ExactDiff,
+    diff::ExactDiffInner,
     error::Result,
+    stat::backend::{FileId, RawMtime, walk_dir},
 };
 
 #[derive(Debug, Clone)]
-struct StatEntry {
-    file_id: FileId,
-    mtime: RawMtime,
+pub(crate) struct StatEntry {
+    pub path: PathBuf,
+    pub mtime: RawMtime,
+    pub file_type: FileType,
 }
+
+type StatEntries = HashMap<FileId, StatEntry>;
 
 #[derive(Debug, Clone)]
 pub struct StatCheckpoint {
-    entries: HashMap<FileId, StatEntry>,
+    entries: Arc<StatEntries>,
 }
 
 impl StatCheckpoint {
+    /**
+     * Captures the current state of a directory
+     */
+    pub fn capture(path: impl AsRef<Path>) -> Result<Self> {
+        let mut entries = HashMap::new();
+        walk_dir(path.as_ref(), |path, file_id, mtime, file_type| {
+            entries.insert(
+                file_id,
+                StatEntry {
+                    path,
+                    mtime,
+                    file_type,
+                },
+            );
+            Ok(())
+        })?;
+        Ok(Self {
+            entries: Arc::new(entries),
+        })
+    }
+
+    /**
+     * Calculates the diff between two checkpoints
+     *
+     * Note that it must be an exact diff since we should always be able to calculate the diff if we
+     * can scan the directory
+     *
+     * WARNING: The order of the changes is not guaranteed
+     */
+    pub fn diff(&self, since: &Self) -> Result<ExactDiff> {
+        let iter = DiffIter::create(DiffIterData {
+            old_entries: since.entries.clone(),
+            new_entries: self.entries.clone(),
+        });
+        Ok(ExactDiff(ExactDiffInner::Stat(iter)))
+    }
+
+    pub fn diff_capture(&self, _path: impl AsRef<Path>) -> Result<ExactDiff> {
+        todo!()
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         todo!()
     }
@@ -25,13 +79,121 @@ impl StatCheckpoint {
     pub fn from_bytes(_bytes: &[u8]) -> Result<Self> {
         todo!()
     }
+}
 
-    pub fn capture(_path: impl AsRef<Path>) -> Result<Self> {
-        todo!()
+// --- Iterator ---
+
+#[derive(Debug, Clone)]
+struct DiffIterData {
+    old_entries: Arc<StatEntries>,
+    new_entries: Arc<StatEntries>,
+}
+
+type FileIdIter<'a> = hash_map::Iter<'a, FileId, StatEntry>;
+
+#[derive(Debug, Clone)]
+enum DiffIterState<'a> {
+    Deletions(FileIdIter<'a>),
+    Changed(FileIdIter<'a>),
+    Added(FileIdIter<'a>),
+    Done,
+}
+
+self_cell!(
+    pub struct DiffIter {
+        owner: DiffIterData,
+        #[covariant]
+        dependent: DiffIterState,
     }
 
-    pub fn diff(&self, _since: &Self) -> Result<Diff> {
+    impl {Debug}
+);
+
+impl DiffIter {
+    fn create(data: DiffIterData) -> Self {
+        DiffIter::new(data, move |data| {
+            DiffIterState::Deletions(data.old_entries.iter())
+        })
+    }
+}
+
+impl Clone for DiffIter {
+    fn clone(&self) -> Self {
         todo!()
+    }
+}
+
+impl Iterator for DiffIter {
+    type Item = Result<Change>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.with_dependent_mut(|data, state| {
+            loop {
+                match state {
+                    DiffIterState::Deletions(iter) => {
+                        // 1st iteration: over old entries - find deletions
+                        let Some((id, entry)) = iter.next() else {
+                            *state = DiffIterState::Changed(data.old_entries.iter());
+                            continue;
+                        };
+                        if data.new_entries.contains_key(id) {
+                            continue;
+                        }
+                        return Some(Ok(Change::new(
+                            entry.path.clone(),
+                            ChangeKind::Deleted {
+                                file_type: entry.file_type,
+                            },
+                        )));
+                    }
+                    DiffIterState::Changed(iter) => {
+                        // 2nd iteration: over old entries - find changes
+                        let Some((id, entry)) = iter.next() else {
+                            *state = DiffIterState::Added(data.new_entries.iter());
+                            continue;
+                        };
+                        let Some(new_entry) = data.new_entries.get(id) else {
+                            continue;
+                        };
+                        if entry.path == new_entry.path {
+                            if entry.mtime == new_entry.mtime {
+                                continue;
+                            } else {
+                                return Some(Ok(Change::new(
+                                    entry.path.clone(),
+                                    ChangeKind::Modified,
+                                )));
+                            }
+                        } else {
+                            let modified = entry.mtime != new_entry.mtime;
+                            return Some(Ok(Change::new(
+                                new_entry.path.clone(),
+                                ChangeKind::Renamed {
+                                    from: entry.path.clone(),
+                                    modified,
+                                },
+                            )));
+                        }
+                    }
+                    DiffIterState::Added(iter) => {
+                        // 3rd iteration: over new entries - find additions
+                        let Some((id, entry)) = iter.next() else {
+                            *state = DiffIterState::Done;
+                            return None;
+                        };
+                        if data.old_entries.contains_key(id) {
+                            continue;
+                        }
+                        return Some(Ok(Change::new(
+                            entry.path.clone(),
+                            ChangeKind::Created {
+                                file_type: entry.file_type,
+                            },
+                        )));
+                    }
+                    DiffIterState::Done => return None,
+                }
+            }
+        })
     }
 }
 
@@ -39,18 +201,41 @@ impl StatCheckpoint {
 mod tests {
     use super::*;
 
-    use crate::test_utils::{EXAMPLE_CHANGES, Scenario, example_setup, make_changes, run_scenario};
+    use crate::test_utils::{
+        EXAMPLE_CHANGES, Scenario, TestCheckpoint, example_setup, make_changes, run_scenario,
+    };
+
+    impl TestCheckpoint for StatCheckpoint {
+        fn capture(path: impl AsRef<Path>) -> Result<Self> {
+            StatCheckpoint::capture(path)
+        }
+
+        fn diff(&self, since: &Self) -> Result<ExactDiff> {
+            self.diff(since)
+        }
+    }
 
     #[test]
     fn test_checkpoint() {
-        run_scenario::<StatCheckpoint>(Scenario {
-            setup: || {
-                example_setup().unwrap();
+        run_scenario::<StatCheckpoint>(
+            Scenario {
+                setup: || {
+                    example_setup().unwrap();
+                },
+                ops: || {
+                    make_changes(EXAMPLE_CHANGES.iter()).unwrap();
+                },
+                // For stat checkpoint, the changes should be aggregated
+                expected_changes: vec![
+                    Change::create("some_file", FileType::file()),
+                    Change::rename("existing_file", "renamed_file", true),
+                    Change::delete("existing_dir/existing_file2", FileType::file()),
+                    Change::delete("existing_dir", FileType::dir()),
+                    Change::create("some_dir", FileType::dir()),
+                    Change::create("some_dir/new_file", FileType::file()),
+                ],
             },
-            ops: || {
-                make_changes(EXAMPLE_CHANGES.iter()).unwrap();
-            },
-            expected_changes: EXAMPLE_CHANGES.to_vec(),
-        });
+            true,
+        );
     }
 }

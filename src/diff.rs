@@ -1,30 +1,48 @@
 use std::{fmt::Debug, path::PathBuf};
 
-use crate::{Checkpoint, error::Result};
+use cap_std::fs::FileType;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+use crate::{error::Result, stat};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ChangeKind {
-    Created { is_dir: bool },
+    Created { file_type: FileType },
+    Deleted { file_type: FileType },
+    Renamed { from: PathBuf, modified: bool },
     Modified,
-    Deleted { is_dir: bool },
-    Renamed { from: PathBuf },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Change {
+    pub path: PathBuf,
     pub kind: ChangeKind,
-    pub file: PathBuf,
+}
+
+impl Change {
+    pub(crate) fn new(path: PathBuf, kind: ChangeKind) -> Self {
+        Self { kind, path }
+    }
 }
 
 #[derive(Debug, Clone)]
-pub struct ExactDiff;
+pub struct ExactDiff(pub(crate) ExactDiffInner);
+
+#[derive(Debug, Clone)]
+pub(crate) enum ExactDiffInner {
+    Stat(stat::DiffIter),
+}
 
 impl Iterator for ExactDiff {
     type Item = Result<Change>;
+
     fn next(&mut self) -> Option<Self::Item> {
-        todo!()
+        match &mut self.0 {
+            ExactDiffInner::Stat(iter) => iter.next(),
+        }
     }
 }
+
+// pub type ExactDiff = Box<dyn Iterator<Item = Result<Change>>>;
 
 #[derive(Debug)]
 pub enum Diff {

@@ -1,10 +1,13 @@
 use std::{
+    collections::HashSet,
     fs::File,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
 
-use crate::{Change, ChangeKind, Checkpoint, Diff, Error, StatCheckpoint};
+use cap_std::fs::FileType;
+
+use crate::{Change, ChangeKind, Error, ExactDiff};
 
 #[derive(Debug)]
 pub struct Scenario {
@@ -15,34 +18,25 @@ pub struct Scenario {
 
 pub trait TestCheckpoint: Sized {
     fn capture(path: impl AsRef<Path>) -> Result<Self, Error>;
-    fn diff(&self, since: &Self) -> Result<Diff, Error>;
+    fn diff(&self, since: &Self) -> Result<ExactDiff, Error>;
 }
 
-macro_rules! test_checkpoint {
-    ($checkpoint:ty) => {
-        impl TestCheckpoint for $checkpoint {
-            fn capture(path: impl AsRef<Path>) -> Result<Self, Error> {
-                <$checkpoint>::capture(path)
-            }
-
-            fn diff(&self, since: &Self) -> Result<Diff, Error> {
-                self.diff(since)
-            }
-        }
-    };
+fn collect_changes(diff: ExactDiff) -> Vec<Change> {
+    diff.into_iter().map(Result::unwrap).collect()
 }
 
-test_checkpoint!(Checkpoint);
-test_checkpoint!(StatCheckpoint);
-
-fn get_exact_changes(diff: Diff) -> Vec<Change> {
-    let Diff::Exact(changes) = diff else {
-        panic!("not an exact diff");
-    };
-    changes.into_iter().map(Result::unwrap).collect()
+fn check_changes(changes: Vec<Change>, expected_changes: Vec<Change>, instable_order: bool) {
+    if instable_order {
+        assert_eq!(
+            changes.into_iter().collect::<HashSet<_>>(),
+            expected_changes.into_iter().collect::<HashSet<_>>()
+        );
+    } else {
+        assert_eq!(changes, expected_changes);
+    }
 }
 
-pub fn run_scenario<C: TestCheckpoint>(scenario: Scenario) {
+pub fn run_scenario<C: TestCheckpoint>(scenario: Scenario, instable_order: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     std::env::set_current_dir(path).unwrap();
@@ -51,11 +45,11 @@ pub fn run_scenario<C: TestCheckpoint>(scenario: Scenario) {
     (scenario.ops)();
     let checkpoint1 = C::capture(path).unwrap();
     let diff = checkpoint1.diff(&checkpoint0).unwrap();
-    let changes = get_exact_changes(diff);
-    assert_eq!(changes, scenario.expected_changes);
+    let changes = collect_changes(diff);
+    check_changes(changes, scenario.expected_changes, instable_order);
     let new_checkpoint = C::capture(path).unwrap();
     let new_diff = new_checkpoint.diff(&checkpoint1).unwrap();
-    let new_changes = get_exact_changes(new_diff);
+    let new_changes = collect_changes(new_diff);
     assert!(new_changes.is_empty());
 }
 
@@ -82,56 +76,67 @@ pub fn rename_file(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Res
 
 pub fn make_changes<'a>(changes: impl Iterator<Item = &'a Change>) -> std::io::Result<()> {
     for change in changes {
-        let path = &change.file;
+        let path = &change.path;
         match &change.kind {
-            ChangeKind::Created { is_dir } => {
-                if *is_dir {
+            ChangeKind::Created { file_type } => {
+                if file_type.is_file() {
+                    create_file(path)?
+                } else if file_type.is_dir() {
                     create_dir(path)?
                 } else {
-                    create_file(path)?
+                    unimplemented!()
                 }
             }
-            ChangeKind::Modified => modify_file(path)?,
-            ChangeKind::Deleted { is_dir } => {
-                if *is_dir {
+
+            ChangeKind::Deleted { file_type } => {
+                if file_type.is_file() {
+                    delete_file(path)?
+                } else if file_type.is_dir() {
                     delete_dir(path)?
                 } else {
-                    delete_file(path)?
+                    unimplemented!()
                 }
             }
-            ChangeKind::Renamed { from } => rename_file(from, path)?,
+            ChangeKind::Renamed { from, modified } => {
+                rename_file(from, path)?;
+                if *modified {
+                    modify_file(path)?
+                };
+            }
+            ChangeKind::Modified => modify_file(path)?,
         }
     }
     Ok(())
 }
 
 impl Change {
-    fn create(path: &str, is_dir: bool) -> Self {
+    pub fn create(path: &str, file_type: FileType) -> Self {
         Self {
-            file: PathBuf::from(path),
-            kind: ChangeKind::Created { is_dir },
+            path: PathBuf::from(path),
+            kind: ChangeKind::Created { file_type },
         }
     }
 
-    fn modify(path: &str) -> Self {
+    pub fn modify(path: &str) -> Self {
         Self {
-            file: PathBuf::from(path),
+            path: PathBuf::from(path),
             kind: ChangeKind::Modified,
         }
     }
 
-    fn delete(path: &str, is_dir: bool) -> Self {
+    pub fn delete(path: &str, file_type: FileType) -> Self {
         Self {
-            file: PathBuf::from(path),
-            kind: ChangeKind::Deleted { is_dir },
+            path: PathBuf::from(path),
+            kind: ChangeKind::Deleted { file_type },
         }
     }
 
-    fn rename(from: &str, to: &str) -> Self {
+    pub fn rename(from: &str, to: &str, modified: bool) -> Self {
         Self {
-            file: PathBuf::from(to),
+            path: PathBuf::from(to),
             kind: ChangeKind::Renamed {
                 from: PathBuf::from(from),
+                modified,
             },
         }
     }
@@ -147,13 +152,13 @@ pub fn example_setup() -> std::io::Result<()> {
 
 pub static EXAMPLE_CHANGES: LazyLock<[Change; 8]> = LazyLock::new(|| {
     [
-        Change::create("some_file", false),
+        Change::create("some_file", FileType::file()),
         Change::modify("existing_file"),
-        Change::delete("existing_dir/existing_file2", false),
-        Change::delete("existing_dir", true),
-        Change::rename("existing_file", "renamed_file"),
+        Change::delete("existing_dir/existing_file2", FileType::file()),
+        Change::delete("existing_dir", FileType::dir()),
+        Change::rename("existing_file", "renamed_file", false),
         Change::modify("some_file"),
-        Change::create("some_dir", true),
-        Change::create("some_dir/new_file", false),
+        Change::create("some_dir", FileType::dir()),
+        Change::create("some_dir/new_file", FileType::file()),
     ]
 });
