@@ -119,7 +119,12 @@ impl DiffIter {
 
 impl Clone for DiffIter {
     fn clone(&self) -> Self {
-        todo!()
+        let state = self.borrow_dependent().clone();
+        DiffIter::new(self.borrow_owner().clone(), move |_| {
+            // SAFETY: owner is `Arc`s whose underlying pointers are stable, and the iters are using the same
+            // memory. It just needs to align the lifetime to the new cell.
+            unsafe { std::mem::transmute(state) }
+        })
     }
 }
 
@@ -202,7 +207,8 @@ mod tests {
     use super::*;
 
     use crate::test_utils::{
-        EXAMPLE_CHANGES, Scenario, TestCheckpoint, example_setup, make_changes, run_scenario,
+        EXAMPLE_CHANGES, Scenario, TestCheckpoint, TestDir, collect_changes, example_setup,
+        make_changes, run_scenario,
     };
 
     impl TestCheckpoint for StatCheckpoint {
@@ -219,11 +225,11 @@ mod tests {
     fn test_checkpoint() {
         run_scenario::<StatCheckpoint>(
             Scenario {
-                setup: || {
-                    example_setup().unwrap();
+                setup: |dir| {
+                    example_setup(dir).unwrap();
                 },
-                ops: || {
-                    make_changes(EXAMPLE_CHANGES.iter()).unwrap();
+                ops: |dir| {
+                    make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
                 },
                 // For stat checkpoint, the changes should be aggregated
                 expected_changes: vec![
@@ -237,5 +243,27 @@ mod tests {
             },
             true,
         );
+    }
+
+    #[test]
+    fn test_clone_iter() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        example_setup(dir).unwrap();
+        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
+        make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
+        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
+
+        let mut iter = checkpoint0.diff(&checkpoint1).unwrap();
+
+        let expected = collect_changes(iter.clone());
+        assert!(!expected.is_empty());
+
+        let head = collect_changes((&mut iter).take(3));
+        assert_eq!(head.len(), 3);
+        let tail_clone = iter.clone();
+        drop(iter);
+        let tail = collect_changes(tail_clone);
+        assert_eq!([head, tail].concat(), expected);
     }
 }
