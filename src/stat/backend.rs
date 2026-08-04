@@ -1,9 +1,9 @@
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
 mod unix;
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 pub mod windows;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
 pub use unix::*;
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 pub use windows::*;

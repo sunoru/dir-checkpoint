@@ -2,6 +2,7 @@ mod backend;
 
 use std::{
     collections::{HashMap, hash_map},
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -19,26 +20,49 @@ use crate::{
     stat::backend::{FileId, RawMtime},
 };
 
-trait WalkDirCallback: FnMut(PathBuf, FileId, RawMtime, FileType) -> Result<()> {}
-impl<T: FnMut(PathBuf, FileId, RawMtime, FileType) -> Result<()>> WalkDirCallback for T {}
+trait WalkDirCallback: FnMut(FileId, StatEntry) -> Result<()> {}
+impl<T: FnMut(FileId, StatEntry) -> Result<()>> WalkDirCallback for T {}
+
+#[derive(Debug)]
+pub(crate) struct RawEntry {
+    file_name: OsString,
+    file_id: FileId,
+    mtime: RawMtime,
+    file_type: FileType,
+}
 
 fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()> {
-    for entry in dir.entries()? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let path = prefix.join(&name);
-        let meta = dir.symlink_metadata(&name)?;
-        let (file_id, mtime) = backend::get_id_mtime(&meta)?;
-        let file_type = meta.file_type();
+    for entry in backend::read_dir_stats(dir)? {
+        let RawEntry {
+            file_name,
+            file_id,
+            mtime,
+            file_type,
+        } = entry?;
+
+        let path = prefix.join(&file_name);
         if file_type.is_dir() {
-            cb(path.clone(), file_id, mtime, file_type)?;
-            let subdir = dir.open_dir(name)?;
+            cb(
+                file_id,
+                StatEntry {
+                    path: path.clone(),
+                    mtime,
+                    file_type,
+                },
+            )?;
+            let subdir = dir.open_dir(file_name)?;
             scan(&subdir, path, cb)?;
         } else {
-            cb(path, file_id, mtime, file_type)?;
+            cb(
+                file_id,
+                StatEntry {
+                    path,
+                    mtime,
+                    file_type,
+                },
+            )?;
         }
     }
-
     Ok(())
 }
 
@@ -68,15 +92,8 @@ impl StatCheckpoint {
      */
     pub fn capture(path: impl AsRef<Path>) -> Result<Self> {
         let mut entries = HashMap::new();
-        walk_dir(path.as_ref(), |path, file_id, mtime, file_type| {
-            entries.insert(
-                file_id,
-                StatEntry {
-                    path,
-                    mtime,
-                    file_type,
-                },
-            );
+        walk_dir(path.as_ref(), |file_id, entry| {
+            entries.insert(file_id, entry);
             Ok(())
         })?;
         Ok(Self {

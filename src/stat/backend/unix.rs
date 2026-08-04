@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 
-use cap_std::fs::{Metadata, MetadataExt};
+use cap_std::fs::{Dir, MetadataExt};
 
-use crate::error::Result;
+use crate::{error::Result, stat::RawEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileId {
@@ -39,17 +39,48 @@ impl PartialEq for RawMtime {
 
 impl Eq for RawMtime {}
 
-pub fn get_id_mtime(meta: &Metadata) -> Result<(FileId, RawMtime)> {
-    let file_id = FileId {
-        dev: meta.dev(),
-        ino: meta.ino(),
-    };
-    let mtime = RawMtime {
-        timespec: libc::timespec {
-            tv_sec: meta.mtime(),
-            tv_nsec: meta.mtime_nsec(),
-        },
-    };
+#[derive(Debug)]
+pub(crate) struct ReadDirStats<'a> {
+    dir: &'a Dir,
+    iter: cap_std::fs::ReadDir,
+}
 
-    Ok((file_id, mtime))
+impl<'a> Iterator for ReadDirStats<'a> {
+    type Item = Result<RawEntry>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let Some(entry) = self.iter.next() else {
+            return None;
+        };
+        Some(
+            entry
+                .and_then(|entry| {
+                    let file_name = entry.file_name();
+                    let meta = self.dir.symlink_metadata(&file_name)?;
+                    let file_id = FileId {
+                        dev: meta.dev(),
+                        ino: meta.ino(),
+                    };
+                    let mtime = RawMtime {
+                        timespec: libc::timespec {
+                            tv_sec: meta.mtime(),
+                            tv_nsec: meta.mtime_nsec(),
+                        },
+                    };
+                    let file_type = meta.file_type();
+                    Ok(RawEntry {
+                        file_name,
+                        file_id,
+                        mtime,
+                        file_type,
+                    })
+                })
+                .map_err(From::from),
+        )
+    }
+}
+
+pub fn read_dir_stats<'a>(dir: &'a Dir) -> Result<ReadDirStats<'a>> {
+    let iter = dir.entries()?;
+    Ok(ReadDirStats { dir, iter })
 }
