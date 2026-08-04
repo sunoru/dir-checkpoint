@@ -16,7 +16,7 @@ mod backend {
             }
 
             fn is(&self, mask: libc::mode_t) -> bool {
-                self.raw == mask
+                self.raw.0 == mask
             }
             pub fn is_dir(&self) -> bool {
                 self.is(libc::S_IFDIR)
