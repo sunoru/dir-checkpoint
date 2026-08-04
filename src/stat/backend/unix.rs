@@ -68,10 +68,12 @@ impl<'a> Iterator for ReadDirStats<'a> {
                         },
                     };
                     let file_type = FileType::from_mode(meta.mode() as libc::mode_t);
+                    let size = meta.size();
                     Ok(RawEntry {
                         file_name,
                         file_id,
                         mtime,
+                        size,
                         file_type,
                     })
                 })

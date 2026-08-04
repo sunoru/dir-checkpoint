@@ -25,6 +25,7 @@ pub(crate) struct RawEntry {
     file_name: OsString,
     file_id: FileId,
     mtime: RawMtime,
+    size: u64,
     file_type: FileType,
 }
 
@@ -34,6 +35,7 @@ fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()>
             file_name,
             file_id,
             mtime,
+            size,
             file_type,
         } = entry?;
 
@@ -44,6 +46,7 @@ fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()>
                 StatEntry {
                     path: path.clone(),
                     mtime,
+                    size,
                     file_type,
                 },
             )?;
@@ -55,6 +58,7 @@ fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()>
                 StatEntry {
                     path,
                     mtime,
+                    size,
                     file_type,
                 },
             )?;
@@ -73,7 +77,24 @@ fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<()> {
 pub(crate) struct StatEntry {
     pub path: PathBuf,
     pub mtime: RawMtime,
+    pub size: u64,
     pub file_type: FileType,
+}
+
+impl StatEntry {
+    /**
+     * Whether the content of the entry has changed
+     *
+     * The mtime alone is not enough since the system clock has a coarser granularity than the
+     * timestamp resolution (~15ms on Windows).
+     *
+     * Note that for directories, the size is not checked because it's platform-dependent.
+     *
+     * If a change doesn't affect the size and is in one tick, it will not be detected.
+     */
+    fn is_modified(&self, other: &Self) -> bool {
+        self.mtime != other.mtime || (!self.file_type.is_dir() && self.size != other.size)
+    }
 }
 
 type StatEntries = HashMap<FileId, StatEntry>;
@@ -206,7 +227,7 @@ impl Iterator for DiffIter {
                             continue;
                         };
                         if entry.path == new_entry.path {
-                            if entry.mtime == new_entry.mtime {
+                            if !entry.is_modified(new_entry) {
                                 continue;
                             } else {
                                 return Some(Ok(Change::new(
@@ -215,7 +236,7 @@ impl Iterator for DiffIter {
                                 )));
                             }
                         } else {
-                            let modified = entry.mtime != new_entry.mtime;
+                            let modified = entry.is_modified(new_entry);
                             return Some(Ok(Change::new(
                                 new_entry.path.clone(),
                                 ChangeKind::Renamed {

@@ -179,8 +179,18 @@ impl FileType {
     pub const fn file() -> Self {
         Self::from_mode(libc::S_IFREG)
     }
-    pub const fn symlink() -> Self {
-        Self::from_mode(libc::S_IFLNK)
+}
+#[cfg(windows)]
+impl FileType {
+    pub const fn dir() -> Self {
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+
+        Self::from_raw(FILE_ATTRIBUTE_DIRECTORY, 0)
+    }
+    pub const fn file() -> Self {
+        use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+
+        Self::from_raw(FILE_FLAGS_AND_ATTRIBUTES(0), 0)
     }
 }
 
