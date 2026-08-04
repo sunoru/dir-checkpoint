@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use cap_std::fs::{Dir, MetadataExt};
 
-use crate::{error::Result, stat::RawEntry};
+use crate::{FileType, error::Result, stat::RawEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileId {
@@ -67,7 +67,7 @@ impl<'a> Iterator for ReadDirStats<'a> {
                             tv_nsec: meta.mtime_nsec(),
                         },
                     };
-                    let file_type = meta.file_type();
+                    let file_type = FileType::from_mode(meta.mode() as libc::mode_t);
                     Ok(RawEntry {
                         file_name,
                         file_id,

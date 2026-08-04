@@ -4,12 +4,9 @@ use std::{
     sync::LazyLock,
 };
 
-use cap_std::{
-    ambient_authority,
-    fs::{Dir, FileType},
-};
+use cap_std::{ambient_authority, fs::Dir};
 
-use crate::{Change, ChangeKind, Error, ExactDiff};
+use crate::{Change, ChangeKind, Error, ExactDiff, FileType};
 
 #[derive(Debug)]
 pub struct Scenario {
@@ -99,11 +96,7 @@ pub fn delete_dir(dir: &Dir, path: impl AsRef<Path>) -> std::io::Result<()> {
 pub fn delete_file(dir: &Dir, path: impl AsRef<Path>) -> std::io::Result<()> {
     dir.remove_file(path)
 }
-pub fn rename_file(
-    dir: &Dir,
-    from: impl AsRef<Path>,
-    to: impl AsRef<Path>,
-) -> std::io::Result<()> {
+pub fn rename_file(dir: &Dir, from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
     dir.rename(from, dir, to)
 }
 
@@ -175,6 +168,19 @@ impl Change {
                 modified,
             },
         }
+    }
+}
+
+#[cfg(unix)]
+impl FileType {
+    pub const fn dir() -> Self {
+        Self::from_mode(libc::S_IFDIR)
+    }
+    pub const fn file() -> Self {
+        Self::from_mode(libc::S_IFREG)
+    }
+    pub const fn symlink() -> Self {
+        Self::from_mode(libc::S_IFLNK)
     }
 }
 

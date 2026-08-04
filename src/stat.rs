@@ -7,14 +7,11 @@ use std::{
     sync::Arc,
 };
 
-use cap_std::{
-    ambient_authority,
-    fs::{Dir, FileType},
-};
+use cap_std::{ambient_authority, fs::Dir};
 use self_cell::self_cell;
 
 use crate::{
-    Change, ChangeKind, ExactDiff,
+    Change, ChangeKind, ExactDiff, FileType,
     diff::ExactDiffInner,
     error::Result,
     stat::backend::{FileId, RawMtime},

@@ -1,8 +1,6 @@
 use std::{fmt::Debug, path::PathBuf};
 
-use cap_std::fs::FileType;
-
-use crate::{error::Result, stat};
+use crate::{FileType, error::Result, stat};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ChangeKind {
