@@ -1,8 +1,4 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    sync::LazyLock,
-};
+use std::{collections::HashSet, path::Path, sync::LazyLock};
 
 use cap_std::{ambient_authority, fs::Dir};
 
@@ -136,39 +132,6 @@ pub fn make_changes<'a>(
         }
     }
     Ok(())
-}
-
-impl Change {
-    pub fn create(path: &str, file_type: FileType) -> Self {
-        Self {
-            path: PathBuf::from(path),
-            kind: ChangeKind::Created { file_type },
-        }
-    }
-
-    pub fn modify(path: &str) -> Self {
-        Self {
-            path: PathBuf::from(path),
-            kind: ChangeKind::Modified,
-        }
-    }
-
-    pub fn delete(path: &str, file_type: FileType) -> Self {
-        Self {
-            path: PathBuf::from(path),
-            kind: ChangeKind::Deleted { file_type },
-        }
-    }
-
-    pub fn rename(from: &str, to: &str, modified: bool) -> Self {
-        Self {
-            path: PathBuf::from(to),
-            kind: ChangeKind::Renamed {
-                from: PathBuf::from(from),
-                modified,
-            },
-        }
-    }
 }
 
 #[cfg(unix)]

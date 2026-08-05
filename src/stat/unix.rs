@@ -49,9 +49,7 @@ impl<'a> Iterator for ReadDirStats<'a> {
     type Item = Result<RawEntry>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let Some(entry) = self.iter.next() else {
-            return None;
-        };
+        let entry = self.iter.next()?;
         Some(
             entry
                 .and_then(|entry| {

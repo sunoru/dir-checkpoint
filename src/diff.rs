@@ -1,4 +1,7 @@
-use std::{fmt::Debug, path::PathBuf};
+use std::{
+    fmt::Debug,
+    path::{Path, PathBuf},
+};
 
 use crate::{FileType, error::Result, stat};
 
@@ -17,8 +20,33 @@ pub struct Change {
 }
 
 impl Change {
-    pub(crate) fn new(path: PathBuf, kind: ChangeKind) -> Self {
-        Self { kind, path }
+    pub(crate) fn new(path: impl AsRef<Path>, kind: ChangeKind) -> Self {
+        Self {
+            path: path.as_ref().to_path_buf(),
+            kind,
+        }
+    }
+
+    pub(crate) fn create(path: impl AsRef<Path>, file_type: FileType) -> Self {
+        Self::new(path, ChangeKind::Created { file_type })
+    }
+
+    pub(crate) fn modify(path: impl AsRef<Path>) -> Self {
+        Self::new(path, ChangeKind::Modified)
+    }
+
+    pub(crate) fn delete(path: impl AsRef<Path>, file_type: FileType) -> Self {
+        Self::new(path, ChangeKind::Deleted { file_type })
+    }
+
+    pub(crate) fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>, modified: bool) -> Self {
+        Self::new(
+            to,
+            ChangeKind::Renamed {
+                from: from.as_ref().to_path_buf(),
+                modified,
+            },
+        )
     }
 }
 

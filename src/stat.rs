@@ -3,30 +3,31 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+use smallvec::SmallVec;
 #[cfg(unix)]
 use unix as backend;
 #[cfg(windows)]
 use windows as backend;
 
 use std::{
-    collections::{HashMap, hash_map},
+    cmp::Ordering,
+    collections::HashMap,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use cap_std::{ambient_authority, fs::Dir};
-use self_cell::self_cell;
 
 use crate::{
-    Change, ChangeKind, ExactDiff, FileType,
+    Change, ExactDiff, FileType,
     diff::ExactDiffInner,
     error::Result,
     stat::backend::{FileId, RawMtime},
 };
 
-trait WalkDirCallback: FnMut(FileId, StatEntry) -> Result<()> {}
-impl<T: FnMut(FileId, StatEntry) -> Result<()>> WalkDirCallback for T {}
+trait WalkDirCallback: FnMut(StatEntry) -> Result<()> {}
+impl<T: FnMut(StatEntry) -> Result<()>> WalkDirCallback for T {}
 
 #[derive(Debug)]
 pub(crate) struct RawEntry {
@@ -49,27 +50,23 @@ fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()>
 
         let path = prefix.join(&file_name);
         if file_type.is_dir() {
-            cb(
+            cb(StatEntry {
+                path: path.clone(),
                 file_id,
-                StatEntry {
-                    path: path.clone(),
-                    mtime,
-                    size,
-                    file_type,
-                },
-            )?;
+                mtime,
+                size,
+                file_type,
+            })?;
             let subdir = dir.open_dir(file_name)?;
             scan(&subdir, path, cb)?;
         } else {
-            cb(
+            cb(StatEntry {
+                path,
                 file_id,
-                StatEntry {
-                    path,
-                    mtime,
-                    size,
-                    file_type,
-                },
-            )?;
+                mtime,
+                size,
+                file_type,
+            })?;
         }
     }
     Ok(())
@@ -84,6 +81,7 @@ fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<()> {
 #[derive(Debug, Clone)]
 pub(crate) struct StatEntry {
     pub path: PathBuf,
+    pub file_id: FileId,
     pub mtime: RawMtime,
     pub size: u64,
     pub file_type: FileType,
@@ -103,7 +101,15 @@ impl StatEntry {
     }
 }
 
-type StatEntries = HashMap<FileId, StatEntry>;
+// sorted by path
+#[derive(Debug, Clone)]
+struct StatEntries(Vec<StatEntry>);
+impl StatEntries {
+    fn new(mut entries: Vec<StatEntry>) -> Self {
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        Self(entries)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct StatCheckpoint {
@@ -113,13 +119,13 @@ pub struct StatCheckpoint {
 impl StatCheckpoint {
     /// Captures the current state of a directory.
     pub fn capture(path: impl AsRef<Path>) -> Result<Self> {
-        let mut entries = HashMap::new();
-        walk_dir(path.as_ref(), |file_id, entry| {
-            entries.insert(file_id, entry);
+        let mut entries = Vec::new();
+        walk_dir(path.as_ref(), |entry| {
+            entries.push(entry);
             Ok(())
         })?;
         Ok(Self {
-            entries: Arc::new(entries),
+            entries: Arc::new(StatEntries::new(entries)),
         })
     }
 
@@ -131,10 +137,7 @@ impl StatCheckpoint {
     /// > **WARNING**:
     /// > The order of the changes is not guaranteed.
     pub fn diff(&self, since: &Self) -> Result<ExactDiff> {
-        let iter = DiffIter::create(DiffIterData {
-            old_entries: since.entries.clone(),
-            new_entries: self.entries.clone(),
-        });
+        let iter = DiffIter::new(since.entries.clone(), self.entries.clone());
         Ok(ExactDiff(ExactDiffInner::Stat(iter)))
     }
 
@@ -153,122 +156,255 @@ impl StatCheckpoint {
 
 // --- Iterator ---
 
-#[derive(Debug, Clone)]
-struct DiffIterData {
-    old_entries: Arc<StatEntries>,
-    new_entries: Arc<StatEntries>,
-}
-
-type FileIdIter<'a> = hash_map::Iter<'a, FileId, StatEntry>;
-
-#[derive(Debug, Clone)]
-enum DiffIterState<'a> {
-    Deletions(FileIdIter<'a>),
-    Changed(FileIdIter<'a>),
-    Added(FileIdIter<'a>),
+// i and j mean the index in `old` and `new`, respectively.
+#[derive(Debug, Clone, Copy)]
+enum DiffIterState {
+    // There are 3 iterations:
+    // 1
+    // - yields `Modified` if a file is modified in place (file ID doesn't change);
+    // - collects unmatched indices
+    MatchByPath { i: usize, j: usize },
+    // 2
+    // - yields `Renamed` if a file is renamed;
+    // - yields `Deleted` if both the file ID and path of some file don't exist in `new`;
+    MatchByFileId { i_unmatched: usize },
+    // 3
+    // - yields `Modified` if a file is modified in place but file ID changes;
+    // - yields `Created` if a file is created;
+    ResolveUnmatched { j_unmatched: usize },
     Done,
 }
-
-self_cell!(
-    pub struct DiffIter {
-        owner: DiffIterData,
-        #[covariant]
-        dependent: DiffIterState,
-    }
-
-    impl {Debug}
-);
-
-impl DiffIter {
-    fn create(data: DiffIterData) -> Self {
-        DiffIter::new(data, move |data| {
-            DiffIterState::Deletions(data.old_entries.iter())
-        })
-    }
-}
-
-impl Clone for DiffIter {
-    fn clone(&self) -> Self {
-        let state = self.borrow_dependent().clone();
-        DiffIter::new(self.borrow_owner().clone(), move |_| {
-            // SAFETY: owner is `Arc`s whose underlying pointers are stable, and the iters are using the same
-            // memory. It just needs to align the lifetime to the new cell.
-            unsafe { std::mem::transmute(state) }
-        })
-    }
+#[derive(Debug, Clone)]
+pub struct DiffIter {
+    old: Arc<StatEntries>,
+    new: Arc<StatEntries>,
+    new_by_file_id: HashMap<FileId, SmallVec<[usize; 1]>>,
+    // i, maybe_replaced_by_j_unmatched if there is one in new that has the same path
+    old_unmatched: Vec<(usize, Option<usize>)>,
+    // j, maybe_replaces_i if there is one in old that has the same path
+    new_unmatched: Vec<(usize, Option<usize>)>,
+    // index is j_unmatched
+    new_is_claimed: Vec<bool>,
+    state: DiffIterState,
+    pending: Option<Change>,
 }
 
 impl Iterator for DiffIter {
     type Item = Result<Change>;
     fn next(&mut self) -> Option<Self::Item> {
-        self.with_dependent_mut(|data, state| {
-            loop {
-                match state {
-                    DiffIterState::Deletions(iter) => {
-                        // 1st iteration: over old entries - find deletions
-                        let Some((id, entry)) = iter.next() else {
-                            *state = DiffIterState::Changed(data.old_entries.iter());
-                            continue;
-                        };
-                        if data.new_entries.contains_key(id) {
-                            continue;
-                        }
-                        return Some(Ok(Change::new(
-                            entry.path.clone(),
-                            ChangeKind::Deleted {
-                                file_type: entry.file_type,
-                            },
-                        )));
+        if let Some(change) = self.pending.take() {
+            return Some(Ok(change));
+        }
+        loop {
+            match self.state {
+                DiffIterState::MatchByPath { i, j } => match self.step_match_by_path(i, j) {
+                    Some((i, j, change)) => {
+                        self.state = DiffIterState::MatchByPath { i, j };
+                        return Some(Ok(change));
                     }
-                    DiffIterState::Changed(iter) => {
-                        // 2nd iteration: over old entries - find changes
-                        let Some((id, entry)) = iter.next() else {
-                            *state = DiffIterState::Added(data.new_entries.iter());
-                            continue;
-                        };
-                        let Some(new_entry) = data.new_entries.get(id) else {
-                            continue;
-                        };
-                        if entry.path == new_entry.path {
-                            if !entry.is_modified(new_entry) {
-                                continue;
-                            } else {
-                                return Some(Ok(Change::new(
-                                    entry.path.clone(),
-                                    ChangeKind::Modified,
-                                )));
-                            }
-                        } else {
-                            let modified = entry.is_modified(new_entry);
-                            return Some(Ok(Change::new(
-                                new_entry.path.clone(),
-                                ChangeKind::Renamed {
-                                    from: entry.path.clone(),
-                                    modified,
-                                },
-                            )));
+                    None => self.start_match_by_file_id(),
+                },
+
+                DiffIterState::MatchByFileId { i_unmatched } => {
+                    match self.step_match_by_file_id(i_unmatched) {
+                        Some((i_unmatched, change)) => {
+                            self.state = DiffIterState::MatchByFileId { i_unmatched };
+                            return Some(Ok(change));
                         }
+                        None => self.state = DiffIterState::ResolveUnmatched { j_unmatched: 0 },
                     }
-                    DiffIterState::Added(iter) => {
-                        // 3rd iteration: over new entries - find additions
-                        let Some((id, entry)) = iter.next() else {
-                            *state = DiffIterState::Done;
-                            return None;
-                        };
-                        if data.old_entries.contains_key(id) {
-                            continue;
+                }
+                DiffIterState::ResolveUnmatched { j_unmatched } => {
+                    match self.step_resolve_unmatched(j_unmatched) {
+                        Some((j_unmatched, change)) => {
+                            self.state = DiffIterState::ResolveUnmatched { j_unmatched };
+                            return Some(Ok(change));
                         }
-                        return Some(Ok(Change::new(
-                            entry.path.clone(),
-                            ChangeKind::Created {
-                                file_type: entry.file_type,
-                            },
-                        )));
+                        None => self.state = DiffIterState::Done,
                     }
-                    DiffIterState::Done => return None,
+                }
+                DiffIterState::Done => {
+                    return None;
                 }
             }
-        })
+        }
+    }
+}
+
+impl DiffIter {
+    fn new(old: Arc<StatEntries>, new: Arc<StatEntries>) -> Self {
+        Self {
+            old,
+            new,
+            state: DiffIterState::MatchByPath { i: 0, j: 0 },
+            new_by_file_id: HashMap::new(),
+            old_unmatched: Vec::new(),
+            new_unmatched: Vec::new(),
+            new_is_claimed: Vec::new(),
+            pending: None,
+        }
+    }
+    // returns (next_i, next_j, change)
+    //     or None if iteration is done
+    fn step_match_by_path(&mut self, mut i: usize, mut j: usize) -> Option<(usize, usize, Change)> {
+        loop {
+            let old_entry = if i < self.old.0.len() {
+                &self.old.0[i]
+            } else {
+                while j < self.new.0.len() {
+                    self.new_unmatched.push((j, None));
+                    j += 1
+                }
+                return None;
+            };
+            let new_entry = if j < self.new.0.len() {
+                &self.new.0[j]
+            } else {
+                while i < self.old.0.len() {
+                    self.old_unmatched.push((i, None));
+                    i += 1
+                }
+                return None;
+            };
+
+            match old_entry.path.cmp(&new_entry.path) {
+                Ordering::Less => {
+                    self.old_unmatched.push((i, None));
+                    i += 1;
+                }
+                Ordering::Greater => {
+                    self.new_unmatched.push((j, None));
+                    j += 1;
+                }
+                Ordering::Equal if old_entry.file_id == new_entry.file_id => {
+                    // Same file. Just check if it's modified
+                    i += 1;
+                    j += 1;
+                    if old_entry.is_modified(new_entry) {
+                        return Some((i, j, Change::modify(&old_entry.path)));
+                    }
+                }
+                Ordering::Equal => {
+                    // Different file. Push to unmatched for now so we can check if the old one was
+                    // moved somewhere else.
+                    self.old_unmatched.push((i, Some(self.new_unmatched.len())));
+                    self.new_unmatched.push((j, Some(i)));
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+    }
+
+    // returns (next_i_unmatched, change)
+    //     or None if iteration is done
+    fn step_match_by_file_id(&mut self, mut i_unmatched: usize) -> Option<(usize, Change)> {
+        loop {
+            if i_unmatched >= self.old_unmatched.len() {
+                return None;
+            }
+            let (entry_i, maybe_replaced_by_j_unmatched) = self.old_unmatched[i_unmatched];
+            let entry = &self.old.0[entry_i];
+            if let Some(renamed_indices) = self.new_by_file_id.get_mut(&entry.file_id) {
+                // Old is moved to a new file
+                let j_unmatched = renamed_indices
+                    .pop()
+                    .expect("if the previous get_mut succeeded, the small vec must not be empty");
+                if renamed_indices.is_empty() {
+                    self.new_by_file_id.remove(&entry.file_id);
+                }
+                debug_assert!(
+                    !self.new_is_claimed[j_unmatched],
+                    "any j_unmatched should only appear once"
+                );
+                self.new_is_claimed[j_unmatched] = true;
+
+                if let Some(replaced_by_j_unmatched) = maybe_replaced_by_j_unmatched {
+                    // Clear its replaced_by's `maybe_replaces_i`
+                    self.new_unmatched[replaced_by_j_unmatched].1 = None;
+                }
+
+                let new_entry = &self.new.0[self.new_unmatched[j_unmatched].0];
+                return Some((
+                    i_unmatched + 1,
+                    Change::rename(&entry.path, &new_entry.path, new_entry.is_modified(entry)),
+                ));
+            } else if maybe_replaced_by_j_unmatched.is_none() {
+                // Old is deleted
+                return Some((
+                    i_unmatched + 1,
+                    Change::delete(&entry.path, entry.file_type),
+                ));
+            } else {
+                // The file at the same path might be a renamed file.
+                // Skip in this iteration
+                i_unmatched += 1;
+            }
+        }
+    }
+
+    fn step_resolve_unmatched(&mut self, mut j_unmatched: usize) -> Option<(usize, Change)> {
+        loop {
+            if j_unmatched >= self.new_unmatched.len() {
+                return None;
+            }
+            let (entry_j, maybe_replaces_i) = self.new_unmatched[j_unmatched];
+            let entry = &self.new.0[entry_j];
+            match (self.new_is_claimed[j_unmatched], maybe_replaces_i) {
+                (false, None) => {
+                    // Not claimed, no old file to replace
+                    return Some((
+                        j_unmatched + 1,
+                        Change::create(&entry.path, entry.file_type),
+                    ));
+                }
+                (false, Some(i)) => {
+                    // Not claimed, old file to replace
+                    let old_entry = &self.old.0[i];
+                    debug_assert!(old_entry.path == entry.path);
+                    if old_entry.file_type == entry.file_type {
+                        // If the file type is the same, it's a modified file
+                        return Some((j_unmatched + 1, Change::modify(&entry.path)));
+                    } else {
+                        // Otherwise, there should be a create and a delete
+                        self.pending = Some(Change::create(&entry.path, entry.file_type));
+                        return Some((
+                            j_unmatched + 1,
+                            Change::delete(&entry.path, old_entry.file_type),
+                        ));
+                    }
+                }
+                (true, None) => {
+                    // Claimed and no old file in the same place
+                    // Do nothing
+                    j_unmatched += 1;
+                }
+                (true, Some(i)) => {
+                    // Claimed and there's an old file in the same place
+                    // The old file was deleted
+                    let old_entry = &self.old.0[i];
+                    debug_assert!(old_entry.path == entry.path);
+                    return Some((
+                        j_unmatched + 1,
+                        Change::delete(&entry.path, old_entry.file_type),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn start_match_by_file_id(&mut self) {
+        self.new_by_file_id.clear();
+        // Construct `new_by_file_id` reversely so that we can pop from it
+        for (j_unmatched, (entry_j, _)) in self.new_unmatched.iter().enumerate().rev() {
+            self.new_by_file_id
+                .entry(self.new.0[*entry_j].file_id)
+                .or_default()
+                .push(j_unmatched);
+        }
+        self.new_is_claimed.clear();
+        self.new_is_claimed.resize(self.new_unmatched.len(), false);
+        self.state = DiffIterState::MatchByFileId { i_unmatched: 0 };
     }
 }
 
