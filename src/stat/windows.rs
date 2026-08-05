@@ -80,15 +80,13 @@ impl Debug for Buffer {
     }
 }
 
-/**
- * The iterator over the entries in a directory
- *
- * WARNING: each `Dir` can only have one `ReadDirStats` at a time.
- */
+/// The iterator over the entries in a directory
+///
+/// WARNING: each `Dir` can only have one `ReadDirStats` at a time.
 #[derive(Debug)]
 pub(crate) struct ReadDirStats<'a> {
     dir: &'a Dir,
-    vsn: u64,
+    volume_serial_number: u64,
     buffer: Box<Buffer>,
     state: ReadDirStatsState,
 }
@@ -149,11 +147,9 @@ impl<'a> ReadDirStats<'a> {
         }
     }
 
-    /***
-     * Reads an entry from the buffer
-     *
-     * Returns `None` for "." and ".."
-     */
+    /// Reads an entry from the buffer
+    ///
+    /// Returns `None` for "." and ".."
     fn next_entry(&mut self, offset: usize) -> Option<RawEntry> {
         // SAFETY for all unsafe blocks in this function:
         // `buffer[offset]` should be a valid structure.
@@ -192,7 +188,7 @@ impl<'a> ReadDirStats<'a> {
         // All files under the root have the same volume serial number because we don't support mount point
         // for now.
         let file_id = FileId {
-            volume_serial_number: self.vsn,
+            volume_serial_number: self.volume_serial_number,
             file_id: unsafe { (&raw const (*info).FileId).read_unaligned() },
         };
         let mtime = unsafe { RawMtime((&raw const (*info).LastWriteTime).read_unaligned()) };
@@ -231,7 +227,7 @@ fn get_volume_serial_number(dir: &Dir) -> Result<u64> {
 pub fn read_dir_stats<'a>(dir: &'a Dir) -> Result<ReadDirStats<'a>> {
     Ok(ReadDirStats {
         dir,
-        vsn: get_volume_serial_number(dir)?,
+        volume_serial_number: get_volume_serial_number(dir)?,
         buffer: Box::new(Buffer([0; READ_BUFFER_SIZE])),
         state: ReadDirStatsState::NeedFill { restart: true },
     })

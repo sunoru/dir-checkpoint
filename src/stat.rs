@@ -1,4 +1,12 @@
-mod backend;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as backend;
+#[cfg(windows)]
+use windows as backend;
 
 use std::{
     collections::{HashMap, hash_map},
@@ -82,16 +90,14 @@ pub(crate) struct StatEntry {
 }
 
 impl StatEntry {
-    /**
-     * Whether the content of the entry has changed
-     *
-     * The mtime alone is not enough since the system clock has a coarser granularity than the
-     * timestamp resolution (~15ms on Windows).
-     *
-     * Note that for directories, the size is not checked because it's platform-dependent.
-     *
-     * If a change doesn't affect the size and is in one tick, it will not be detected.
-     */
+    /// Whether the content of the entry has changed.
+    ///
+    /// The mtime alone is not enough since the system clock has a coarser granularity than the
+    /// timestamp resolution (~15ms on Windows).
+    ///
+    /// Note that for directories, the size is not checked because it's platform-dependent.
+    ///
+    /// If a change doesn't affect the size and is in one tick, it will not be detected.
     fn is_modified(&self, other: &Self) -> bool {
         self.mtime != other.mtime || (!self.file_type.is_dir() && self.size != other.size)
     }
@@ -105,9 +111,7 @@ pub struct StatCheckpoint {
 }
 
 impl StatCheckpoint {
-    /**
-     * Captures the current state of a directory
-     */
+    /// Captures the current state of a directory.
     pub fn capture(path: impl AsRef<Path>) -> Result<Self> {
         let mut entries = HashMap::new();
         walk_dir(path.as_ref(), |file_id, entry| {
@@ -119,14 +123,13 @@ impl StatCheckpoint {
         })
     }
 
-    /**
-     * Calculates the diff between two checkpoints
-     *
-     * Note that it must be an exact diff since we should always be able to calculate the diff if we
-     * can scan the directory
-     *
-     * WARNING: The order of the changes is not guaranteed
-     */
+    /// Calculates the diff between two checkpoints.
+    ///
+    /// Note that it must be an exact diff since we should always be able to calculate the diff if we
+    /// can scan the directory.
+    ///
+    /// > **WARNING**:
+    /// > The order of the changes is not guaranteed.
     pub fn diff(&self, since: &Self) -> Result<ExactDiff> {
         let iter = DiffIter::create(DiffIterData {
             old_entries: since.entries.clone(),
