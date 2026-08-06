@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # Platform-independent checks. (I don't have a windows/macOS machine for now.)
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu, aarch64-apple-darwin
+          components: clippy, rustfmt
+      - uses: https://github.com/Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy (host)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Clippy (windows)
+        run: cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+      - name: Clippy (macos)
+        run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
+
+  test:
+    name: Test (${{ matrix.os }}-${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu
+            arch: amd64
+            runner: ubuntu-latest
+          - os: ubuntu
+            arch: arm64
+            runner: ubuntu-latest-arm64
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: https://github.com/dtolnay/rust-toolchain@stable
+      - uses: https://github.com/Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test
