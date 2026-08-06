@@ -419,65 +419,10 @@ mod tests {
     use super::*;
 
     use crate::test_utils::{
-        EXAMPLE_CHANGES, Scenario, TestCheckpoint, TestDir, collect_changes, example_setup,
-        make_changes, run_scenario,
+        EXAMPLE_CHANGES, Scenario, TestCheckpoint, TestDir, check_changes, collect_changes,
+        copy_file, create_file, create_hard_link, delete_file, example_setup, make_changes,
+        modify_file, rename_file, run_scenario,
     };
-
-    impl TestCheckpoint for StatCheckpoint {
-        fn capture(path: impl AsRef<Path>) -> Result<Self> {
-            StatCheckpoint::capture(path)
-        }
-
-        fn diff(&self, since: &Self) -> Result<ExactDiff> {
-            self.diff(since)
-        }
-    }
-
-    #[test]
-    fn test_checkpoint() {
-        run_scenario::<StatCheckpoint>(
-            Scenario {
-                setup: |dir| {
-                    example_setup(dir).unwrap();
-                },
-                ops: |dir| {
-                    make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
-                },
-                // For stat checkpoint, the changes should be aggregated
-                expected_changes: vec![
-                    Change::create("some_file", FileType::file()),
-                    Change::rename("existing_file", "renamed_file", true),
-                    Change::delete("existing_dir/existing_file2", FileType::file()),
-                    Change::delete("existing_dir", FileType::dir()),
-                    Change::create("some_dir", FileType::dir()),
-                    Change::create("some_dir/new_file", FileType::file()),
-                ],
-            },
-            true,
-        );
-    }
-
-    #[test]
-    fn test_clone_iter() {
-        let root = TestDir::new();
-        let (dir, path) = (root.dir(), root.path());
-        example_setup(dir).unwrap();
-        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
-        make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
-        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
-
-        let mut iter = checkpoint0.diff(&checkpoint1).unwrap();
-
-        let expected = collect_changes(iter.clone());
-        assert!(!expected.is_empty());
-
-        let head = collect_changes((&mut iter).take(3));
-        assert_eq!(head.len(), 3);
-        let tail_clone = iter.clone();
-        drop(iter);
-        let tail = collect_changes(tail_clone);
-        assert_eq!([head, tail].concat(), expected);
-    }
 
     // --- Tests for the state machine without touching the file system ---
 
@@ -508,7 +453,7 @@ mod tests {
         };
     }
     #[test]
-    fn test_edge_cases() {
+    fn diff_edge_cases() {
         // create a hard link
         check_diff!(
             &[("a", 1, 0)],
@@ -578,5 +523,117 @@ mod tests {
         );
         // both empty
         check_diff!(&[], &[], []);
+    }
+
+    // --- Tests on a real directory ---
+
+    impl TestCheckpoint for StatCheckpoint {
+        fn capture(path: impl AsRef<Path>) -> Result<Self> {
+            StatCheckpoint::capture(path)
+        }
+
+        fn diff(&self, since: &Self) -> Result<ExactDiff> {
+            self.diff(since)
+        }
+    }
+
+    #[test]
+    fn checkpoint_example() {
+        run_scenario::<StatCheckpoint>(
+            Scenario {
+                setup: |dir| {
+                    example_setup(dir).unwrap();
+                },
+                ops: |dir| {
+                    make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
+                },
+                // For stat checkpoint, the changes should be aggregated
+                expected_changes: vec![
+                    Change::create("some_file", FileType::file()),
+                    Change::rename("existing_file", "renamed_file", true),
+                    Change::delete("existing_dir/existing_file2", FileType::file()),
+                    Change::delete("existing_dir", FileType::dir()),
+                    Change::create("some_dir", FileType::dir()),
+                    Change::create("some_dir/new_file", FileType::file()),
+                ],
+            },
+            true,
+        );
+    }
+
+    #[test]
+    fn clone_diff_iter() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        example_setup(dir).unwrap();
+        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
+        make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
+        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
+
+        let iter = checkpoint0.diff(&checkpoint1).unwrap();
+        let expected = collect_changes(iter);
+        assert!(!expected.is_empty());
+
+        for i in 0..expected.len() {
+            let mut iter = checkpoint0.diff(&checkpoint1).unwrap();
+            let head = collect_changes((&mut iter).take(i));
+            assert_eq!(head.len(), i);
+            let tail = collect_changes(iter.clone());
+            drop(iter);
+            assert_eq!([head, tail].concat(), expected);
+        }
+    }
+
+    // --- Smoke tests for some edge cases ---
+
+    #[test]
+    fn smoke_hard_link() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        create_file(dir, "a").unwrap();
+        create_hard_link(dir, "a", "b").unwrap();
+        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
+        rename_file(dir, "b", "c").unwrap();
+        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
+        let diff = checkpoint1.diff(&checkpoint0).unwrap();
+        let changes = collect_changes(diff);
+        assert_eq!(changes, vec![Change::rename("b", "c", false)]);
+    }
+
+    #[test]
+    fn smoke_atomic_save() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        create_file(dir, "a").unwrap();
+        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
+        modify_file(dir, "a").unwrap();
+        copy_file(dir, "a", "a.tmp").unwrap();
+        delete_file(dir, "a").unwrap();
+        rename_file(dir, "a.tmp", "a").unwrap();
+        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
+        let diff = checkpoint1.diff(&checkpoint0).unwrap();
+        let changes = collect_changes(diff);
+        assert_eq!(changes, vec![Change::modify("a")]);
+    }
+
+    #[test]
+    fn smoke_rename_over_existing() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        create_file(dir, "a").unwrap();
+        create_file(dir, "b").unwrap();
+        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
+        rename_file(dir, "b", "a").unwrap();
+        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
+        let diff = checkpoint1.diff(&checkpoint0).unwrap();
+        let changes = collect_changes(diff);
+        check_changes(
+            changes,
+            vec![
+                Change::delete("a", FileType::file()),
+                Change::rename("b", "a", false),
+            ],
+            true,
+        );
     }
 }

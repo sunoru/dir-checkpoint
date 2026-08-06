@@ -20,8 +20,8 @@ pub fn collect_changes(diff: impl IntoIterator<Item = Result<Change, Error>>) ->
     diff.into_iter().map(Result::unwrap).collect()
 }
 
-fn check_changes(changes: Vec<Change>, expected_changes: Vec<Change>, instable_order: bool) {
-    if instable_order {
+pub fn check_changes(changes: Vec<Change>, expected_changes: Vec<Change>, ignore_order: bool) {
+    if ignore_order {
         assert_eq!(
             changes.into_iter().collect::<HashSet<_>>(),
             expected_changes.into_iter().collect::<HashSet<_>>()
@@ -94,6 +94,17 @@ pub fn delete_file(dir: &Dir, path: impl AsRef<Path>) -> std::io::Result<()> {
 }
 pub fn rename_file(dir: &Dir, from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
     dir.rename(from, dir, to)
+}
+pub fn create_hard_link(
+    dir: &Dir,
+    from: impl AsRef<Path>,
+    to: impl AsRef<Path>,
+) -> std::io::Result<()> {
+    dir.hard_link(from, dir, to)
+}
+pub fn copy_file(dir: &Dir, from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
+    dir.copy(from, dir, to)?;
+    Ok(())
 }
 
 pub fn make_changes<'a>(
