@@ -1,8 +1,8 @@
-use std::cmp::Ordering;
+use std::{cmp::Ordering, path::Path};
 
 use cap_std::fs::{Dir, MetadataExt};
 
-use crate::{FileType, error::Result, stat::RawEntry};
+use crate::{Error, FileType, error::Result, stat::RawEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileId {
@@ -10,8 +10,15 @@ pub struct FileId {
     ino: u64,
 }
 
-#[cfg(test)]
 impl FileId {
+    fn from_meta(meta: &cap_std::fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    }
+
+    #[cfg(test)]
     pub fn mock(n: u64) -> Self {
         Self { dev: 0, ino: n }
     }
@@ -46,8 +53,16 @@ impl PartialEq for RawMtime {
 
 impl Eq for RawMtime {}
 
-#[cfg(test)]
 impl RawMtime {
+    fn from_meta(meta: &cap_std::fs::Metadata) -> Self {
+        Self {
+            timespec: libc::timespec {
+                tv_sec: meta.mtime(),
+                tv_nsec: meta.mtime_nsec(),
+            },
+        }
+    }
+    #[cfg(test)]
     pub fn mock(t: i64) -> Self {
         Self {
             timespec: libc::timespec {
@@ -61,6 +76,7 @@ impl RawMtime {
 #[derive(Debug)]
 pub(crate) struct ReadDirStats<'a> {
     dir: &'a Dir,
+    path: &'a Path,
     iter: cap_std::fs::ReadDir,
 }
 
@@ -68,38 +84,34 @@ impl<'a> Iterator for ReadDirStats<'a> {
     type Item = Result<RawEntry>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let entry = self.iter.next()?;
-        Some(
-            entry
-                .and_then(|entry| {
-                    let file_name = entry.file_name();
-                    let meta = self.dir.symlink_metadata(&file_name)?;
-                    let file_id = FileId {
-                        dev: meta.dev(),
-                        ino: meta.ino(),
-                    };
-                    let mtime = RawMtime {
-                        timespec: libc::timespec {
-                            tv_sec: meta.mtime(),
-                            tv_nsec: meta.mtime_nsec(),
-                        },
-                    };
-                    let file_type = FileType::from_mode(meta.mode() as libc::mode_t);
-                    let size = meta.size();
-                    Ok(RawEntry {
-                        file_name,
-                        file_id,
-                        mtime,
-                        size,
-                        file_type,
-                    })
-                })
-                .map_err(From::from),
-        )
+        let entry = self.iter.next()?.map_err(|e| Error::io(self.path, e));
+        Some(entry.and_then(|entry| {
+            let file_name = entry.file_name();
+            let meta = self
+                .dir
+                .symlink_metadata(&file_name)
+                .map_err(|e| Error::io(self.path.join(&file_name), e))?;
+            let file_id = FileId::from_meta(&meta);
+            let mtime = RawMtime::from_meta(&meta);
+            let file_type = FileType::from_meta(&meta);
+            let size = meta.size();
+            Ok(RawEntry {
+                file_name,
+                file_id,
+                mtime,
+                size,
+                file_type,
+            })
+        }))
     }
 }
 
-pub fn read_dir_stats<'a>(dir: &'a Dir) -> Result<ReadDirStats<'a>> {
-    let iter = dir.entries()?;
-    Ok(ReadDirStats { dir, iter })
+pub fn read_dir_stats<'a>(dir: &'a Dir, path: &'a Path) -> Result<ReadDirStats<'a>> {
+    let iter = dir.entries().map_err(|e| Error::io(path, e))?;
+    Ok(ReadDirStats { dir, iter, path })
+}
+
+pub fn read_root_id(dir: &Dir, path: &Path) -> Result<FileId> {
+    let meta = dir.dir_metadata().map_err(|e| Error::io(path, e))?;
+    Ok(FileId::from_meta(&meta))
 }

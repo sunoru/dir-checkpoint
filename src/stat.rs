@@ -20,7 +20,7 @@ use std::{
 use cap_std::{ambient_authority, fs::Dir};
 
 use crate::{
-    Change, ExactDiff, FileType,
+    Change, Error, ExactDiff, FileType,
     diff::ExactDiffInner,
     error::Result,
     stat::backend::{FileId, RawMtime},
@@ -39,7 +39,7 @@ pub(crate) struct RawEntry {
 }
 
 fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()> {
-    for entry in backend::read_dir_stats(dir)? {
+    for entry in backend::read_dir_stats(dir, &prefix)? {
         let RawEntry {
             file_name,
             file_id,
@@ -57,7 +57,7 @@ fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()>
                 size,
                 file_type,
             })?;
-            let subdir = dir.open_dir(file_name)?;
+            let subdir = dir.open_dir(file_name).map_err(|e| Error::io(&path, e))?;
             scan(&subdir, path, cb)?;
         } else {
             cb(StatEntry {
@@ -72,10 +72,11 @@ fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()>
     Ok(())
 }
 
-fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<()> {
-    let root = Dir::open_ambient_dir(path, ambient_authority())?;
+fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<FileId> {
+    let root = Dir::open_ambient_dir(path, ambient_authority()).map_err(|e| Error::io(path, e))?;
+    let root_id = backend::read_root_id(&root, path)?;
     scan(&root, PathBuf::new(), &mut cb)?;
-    Ok(())
+    Ok(root_id)
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +115,7 @@ impl StatEntries {
 /// A checkpoint of the state of a directory based on the stat information.
 #[derive(Debug, Clone)]
 pub struct StatCheckpoint {
+    root_id: FileId,
     entries: Arc<StatEntries>,
 }
 
@@ -121,11 +123,12 @@ impl StatCheckpoint {
     /// Captures the current state of a directory.
     pub fn capture(path: impl AsRef<Path>) -> Result<Self> {
         let mut entries = Vec::new();
-        walk_dir(path.as_ref(), |entry| {
+        let root_id = walk_dir(path.as_ref(), |entry| {
             entries.push(entry);
             Ok(())
         })?;
         Ok(Self {
+            root_id,
             entries: Arc::new(StatEntries::new(entries)),
         })
     }
@@ -140,6 +143,9 @@ impl StatCheckpoint {
     /// 2. If a file ID is reused for a different file (with the same file type), it could be
     ///     incorrectly detected as a `Renamed`.
     pub fn diff(&self, since: &Self) -> Result<ExactDiff> {
+        if self.root_id != since.root_id {
+            return Err(Error::RootMismatch);
+        }
         let iter = DiffIter::new(since.entries.clone(), self.entries.clone());
         Ok(ExactDiff(ExactDiffInner::Stat(iter)))
     }
@@ -438,6 +444,7 @@ mod tests {
         /// - file_type
         fn mock_typed(rows: impl IntoIterator<Item = (&'static str, u64, u64, FileType)>) -> Self {
             Self {
+                root_id: FileId::mock(0),
                 entries: Arc::new(StatEntries(
                     rows.into_iter()
                         .map(|(path, file_id, size, file_type)| StatEntry {

@@ -8,11 +8,17 @@ mod backend {
 
     #[cfg(unix)]
     mod unix {
+        use cap_std::fs::MetadataExt;
+
         impl super::FileType {
             pub(crate) const fn from_mode(mode: libc::mode_t) -> Self {
                 Self {
                     raw: RawFileType(mode & libc::S_IFMT),
                 }
+            }
+
+            pub(crate) fn from_meta(meta: &cap_std::fs::Metadata) -> Self {
+                Self::from_mode(meta.mode() as libc::mode_t)
             }
 
             fn is(&self, mask: libc::mode_t) -> bool {

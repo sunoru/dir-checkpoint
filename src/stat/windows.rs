@@ -6,6 +6,7 @@ use std::{
     hash::Hash,
     mem::MaybeUninit,
     os::windows::{ffi::OsStringExt, io::AsRawHandle},
+    path::Path,
 };
 
 use cap_std::fs::Dir;
@@ -21,7 +22,7 @@ use windows::{
     core::HRESULT,
 };
 
-use crate::{FileType, error::Result, stat::RawEntry};
+use crate::{Error, FileType, error::Result, stat::RawEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FileId {
@@ -103,6 +104,7 @@ impl Debug for Buffer {
 #[derive(Debug)]
 pub(crate) struct ReadDirStats<'a> {
     dir: &'a Dir,
+    path: &'a Path,
     volume_serial_number: u64,
     buffer: Box<Buffer>,
     state: ReadDirStatsState,
@@ -160,7 +162,7 @@ impl<'a> ReadDirStats<'a> {
         match r {
             Ok(()) => Ok(true),
             Err(e) if e.code() == HRESULT::from_win32(ERROR_NO_MORE_FILES.0) => Ok(false),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(Error::windows_io(self.path, e)),
         }
     }
 
@@ -226,7 +228,7 @@ impl<'a> ReadDirStats<'a> {
     }
 }
 
-fn get_volume_serial_number(dir: &Dir) -> Result<u64> {
+fn read_file_id(dir: &Dir, path: &Path) -> Result<FileId> {
     let handle = HANDLE(dir.as_raw_handle());
     let mut info = MaybeUninit::<FILE_ID_INFO>::uninit();
     // SAFETY: the invocation should be valid as long as the handle is alive and buffer has the right size
@@ -236,16 +238,25 @@ fn get_volume_serial_number(dir: &Dir) -> Result<u64> {
             FileIdInfo,
             info.as_mut_ptr().cast(),
             size_of::<FILE_ID_INFO>() as u32,
-        )?;
-        Ok(info.assume_init().VolumeSerialNumber)
+        )
+        .map_err(|e| Error::windows_io(path, e))?;
+        Ok(FileId {
+            volume_serial_number: info.assume_init().VolumeSerialNumber,
+            file_id: info.assume_init().FileId,
+        })
     }
 }
 
-pub fn read_dir_stats<'a>(dir: &'a Dir) -> Result<ReadDirStats<'a>> {
+pub fn read_dir_stats<'a>(dir: &'a Dir, path: &'a Path) -> Result<ReadDirStats<'a>> {
     Ok(ReadDirStats {
         dir,
-        volume_serial_number: get_volume_serial_number(dir)?,
+        path,
+        volume_serial_number: read_file_id(dir, path)?.volume_serial_number,
         buffer: Box::new(Buffer([0; READ_BUFFER_SIZE])),
         state: ReadDirStatsState::NeedFill { restart: true },
     })
+}
+
+pub fn read_root_id(dir: &Dir, path: &Path) -> Result<FileId> {
+    read_file_id(dir, path)
 }
