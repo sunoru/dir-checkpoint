@@ -35,7 +35,9 @@ impl FileId {
     pub fn mock(n: u64) -> Self {
         Self {
             volume_serial_number: 0,
-            file_id: FILE_ID_128 { Identifier: n },
+            file_id: FILE_ID_128 {
+                Identifier: (n as u128).to_ne_bytes(),
+            },
         }
     }
 }
