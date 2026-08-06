@@ -29,6 +29,16 @@ pub struct FileId {
     file_id: FILE_ID_128,
 }
 
+#[cfg(test)]
+impl FileId {
+    pub fn mock(n: u64) -> Self {
+        Self {
+            volume_serial_number: 0,
+            file_id: FILE_ID_128 { Identifier: n },
+        }
+    }
+}
+
 impl Eq for FileId {}
 impl Hash for FileId {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -62,6 +72,13 @@ impl PartialEq for RawMtime {
 }
 
 impl Eq for RawMtime {}
+
+#[cfg(test)]
+impl RawMtime {
+    pub fn mock(t: i64) -> Self {
+        Self(t)
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ReadDirStatsState {

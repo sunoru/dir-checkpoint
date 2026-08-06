@@ -111,6 +111,7 @@ impl StatEntries {
     }
 }
 
+/// A checkpoint of the state of a directory based on the stat information.
 #[derive(Debug, Clone)]
 pub struct StatCheckpoint {
     entries: Arc<StatEntries>,
@@ -131,11 +132,13 @@ impl StatCheckpoint {
 
     /// Calculates the diff between two checkpoints.
     ///
-    /// Note that it must be an exact diff since we should always be able to calculate the diff if we
-    /// can scan the directory.
+    /// Note that it must be an exact diff since we should always be able to calculate the diff if
+    /// we can scan the directory.
     ///
-    /// > **WARNING**:
-    /// > The order of the changes is not guaranteed.
+    /// # Known issues
+    /// 1. The order of the changes is not guaranteed.
+    /// 2. If a file ID is reused for a different file (with the same file type), it could be
+    ///     incorrectly detected as a `Renamed`.
     pub fn diff(&self, since: &Self) -> Result<ExactDiff> {
         let iter = DiffIter::new(since.entries.clone(), self.entries.clone());
         Ok(ExactDiff(ExactDiffInner::Stat(iter)))
@@ -410,6 +413,9 @@ impl DiffIter {
 
 #[cfg(test)]
 mod tests {
+
+    use std::collections::HashSet;
+
     use super::*;
 
     use crate::test_utils::{
@@ -471,5 +477,106 @@ mod tests {
         drop(iter);
         let tail = collect_changes(tail_clone);
         assert_eq!([head, tail].concat(), expected);
+    }
+
+    // --- Tests for the state machine without touching the file system ---
+
+    // path, file_id, size - use size instead of mtime to distinguish files
+    fn entries(rows: &[(&str, u64, u64)]) -> Arc<StatEntries> {
+        Arc::new(StatEntries(
+            rows.iter()
+                .map(|(path, file_id, size)| StatEntry {
+                    path: PathBuf::from(path),
+                    file_id: FileId::mock(*file_id),
+                    mtime: RawMtime::mock(0),
+                    size: *size,
+                    file_type: FileType::file(),
+                })
+                .collect(),
+        ))
+    }
+
+    fn diff_of(old: &[(&str, u64, u64)], new: &[(&str, u64, u64)]) -> HashSet<Change> {
+        collect_changes(DiffIter::new(entries(old), entries(new)))
+            .into_iter()
+            .collect()
+    }
+
+    macro_rules! check_diff {
+        ($old:expr, $new:expr, $expected:expr) => {
+            assert_eq!(diff_of($old, $new), $expected.into_iter().collect());
+        };
+    }
+    #[test]
+    fn test_edge_cases() {
+        // create a hard link
+        check_diff!(
+            &[("a", 1, 0)],
+            &[("a", 1, 0), ("b", 1, 0)],
+            [Change::create("b", FileType::file())]
+        );
+        // delete a hard link
+        check_diff!(
+            &[("a", 1, 0), ("b", 1, 0)],
+            &[("a", 1, 0)],
+            [Change::delete("b", FileType::file())]
+        );
+        // move a hard link
+        check_diff!(
+            &[("a", 1, 0), ("b", 1, 0)],
+            &[("a", 1, 0), ("c", 1, 0)],
+            [Change::rename("b", "c", false)]
+        );
+        // replace in place - a new file with the same name is created
+        check_diff!(&[("a", 1, 0)], &[("a", 2, 0)], [Change::modify("a")]);
+        // rename a file over an existing one
+        check_diff!(
+            &[("a", 1, 0), ("b", 2, 0)],
+            &[("a", 2, 0)],
+            [
+                Change::delete("a", FileType::file()),
+                Change::rename("b", "a", false)
+            ]
+        );
+        // rename a file and create another one with its old name
+        check_diff!(
+            &[("a", 1, 0)],
+            &[("a", 2, 0), ("b", 1, 0)],
+            [
+                Change::rename("a", "b", false),
+                Change::create("a", FileType::file())
+            ]
+        );
+        // swap two files
+        check_diff!(
+            &[("a", 1, 0), ("b", 2, 0)],
+            &[("a", 2, 0), ("b", 1, 0)],
+            [
+                Change::rename("a", "b", false),
+                Change::rename("b", "a", false)
+            ]
+        );
+        // all created
+        check_diff!(
+            &[],
+            &[("a", 1, 0), ("b", 2, 0), ("c", 3, 0)],
+            [
+                Change::create("a", FileType::file()),
+                Change::create("b", FileType::file()),
+                Change::create("c", FileType::file())
+            ]
+        );
+        // all deleted
+        check_diff!(
+            &[("a", 1, 0), ("b", 2, 0), ("c", 3, 0)],
+            &[],
+            [
+                Change::delete("a", FileType::file()),
+                Change::delete("b", FileType::file()),
+                Change::delete("c", FileType::file())
+            ]
+        );
+        // both empty
+        check_diff!(&[], &[], []);
     }
 }

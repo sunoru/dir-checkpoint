@@ -5,14 +5,24 @@ use std::{
 
 use crate::{FileType, error::Result, stat};
 
+/// The kind of a change.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ChangeKind {
+    /// The file with `file_type` is created.
     Created { file_type: FileType },
+    /// The file with `file_type` is deleted.
     Deleted { file_type: FileType },
+    /// The file is renamed(moved) from the `from` file.
     Renamed { from: PathBuf, modified: bool },
+    /// The file is modified.
+    /// For a directory this happens as long as there are any additions, deletions, or
+    /// modifications to its children.
     Modified,
 }
 
+/// A change to a file.
+///
+/// `path` is relative to the root directory of the checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Change {
     pub path: PathBuf,

@@ -10,6 +10,13 @@ pub struct FileId {
     ino: u64,
 }
 
+#[cfg(test)]
+impl FileId {
+    pub fn mock(n: u64) -> Self {
+        Self { dev: 0, ino: n }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RawMtime {
     timespec: libc::timespec,
@@ -38,6 +45,18 @@ impl PartialEq for RawMtime {
 }
 
 impl Eq for RawMtime {}
+
+#[cfg(test)]
+impl RawMtime {
+    pub fn mock(t: i64) -> Self {
+        Self {
+            timespec: libc::timespec {
+                tv_sec: t,
+                tv_nsec: 0,
+            },
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct ReadDirStats<'a> {
