@@ -141,7 +141,7 @@ impl StatCheckpoint {
     /// # Known issues
     /// 1. The order of the changes is not guaranteed.
     /// 2. If a file ID is reused for a different file (with the same file type), it could be
-    ///     incorrectly detected as a `Renamed`.
+    ///    incorrectly detected as a `Renamed`.
     pub fn diff(&self, since: &Self) -> Result<ExactDiff> {
         if self.root_id != since.root_id {
             return Err(Error::RootMismatch);
@@ -184,7 +184,7 @@ enum DiffIterState {
     Done,
 }
 #[derive(Debug, Clone)]
-pub struct DiffIter {
+pub(crate) struct DiffIter {
     old: Arc<StatEntries>,
     new: Arc<StatEntries>,
     new_by_file_id: HashMap<(FileId, FileType), SmallVec<[usize; 1]>>,

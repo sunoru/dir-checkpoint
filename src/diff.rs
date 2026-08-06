@@ -78,10 +78,8 @@ impl Iterator for ExactDiff {
     }
 }
 
-// pub type ExactDiff = Box<dyn Iterator<Item = Result<Change>>>;
-
 #[derive(Debug)]
 pub enum Diff {
-    Exact(ExactDiff),
+    Exact(Box<ExactDiff>),
     Unknown,
 }

@@ -5,7 +5,7 @@ use cap_std::fs::{Dir, MetadataExt};
 use crate::{Error, FileType, error::Result, stat::RawEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FileId {
+pub(crate) struct FileId {
     dev: u64,
     ino: u64,
 }
@@ -19,13 +19,13 @@ impl FileId {
     }
 
     #[cfg(test)]
-    pub fn mock(n: u64) -> Self {
+    pub(crate) fn mock(n: u64) -> Self {
         Self { dev: 0, ino: n }
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct RawMtime {
+pub(crate) struct RawMtime {
     timespec: libc::timespec,
 }
 
@@ -63,7 +63,7 @@ impl RawMtime {
         }
     }
     #[cfg(test)]
-    pub fn mock(t: i64) -> Self {
+    pub(crate) fn mock(t: i64) -> Self {
         Self {
             timespec: libc::timespec {
                 tv_sec: t,
@@ -106,12 +106,12 @@ impl<'a> Iterator for ReadDirStats<'a> {
     }
 }
 
-pub fn read_dir_stats<'a>(dir: &'a Dir, path: &'a Path) -> Result<ReadDirStats<'a>> {
+pub(super) fn read_dir_stats<'a>(dir: &'a Dir, path: &'a Path) -> Result<ReadDirStats<'a>> {
     let iter = dir.entries().map_err(|e| Error::io(path, e))?;
     Ok(ReadDirStats { dir, iter, path })
 }
 
-pub fn read_root_id(dir: &Dir, path: &Path) -> Result<FileId> {
+pub(super) fn read_root_id(dir: &Dir, path: &Path) -> Result<FileId> {
     let meta = dir.dir_metadata().map_err(|e| Error::io(path, e))?;
     Ok(FileId::from_meta(&meta))
 }

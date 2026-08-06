@@ -25,14 +25,14 @@ use windows::{
 use crate::{Error, FileType, error::Result, stat::RawEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FileId {
+pub(crate) struct FileId {
     volume_serial_number: u64,
     file_id: FILE_ID_128,
 }
 
 #[cfg(test)]
 impl FileId {
-    pub fn mock(n: u64) -> Self {
+    pub(crate) fn mock(n: u64) -> Self {
         Self {
             volume_serial_number: 0,
             file_id: FILE_ID_128 {
@@ -54,7 +54,7 @@ impl Hash for FileId {
 ///
 /// `i64` is the number of 100ns intervals since 1601-01-01
 #[derive(Debug, Clone)]
-pub struct RawMtime(i64);
+pub(crate) struct RawMtime(i64);
 
 impl PartialOrd for RawMtime {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
@@ -78,7 +78,7 @@ impl Eq for RawMtime {}
 
 #[cfg(test)]
 impl RawMtime {
-    pub fn mock(t: i64) -> Self {
+    pub(crate) fn mock(t: i64) -> Self {
         Self(t)
     }
 }
@@ -249,7 +249,7 @@ fn read_file_id(dir: &Dir, path: &Path) -> Result<FileId> {
     }
 }
 
-pub fn read_dir_stats<'a>(dir: &'a Dir, path: &'a Path) -> Result<ReadDirStats<'a>> {
+pub(super) fn read_dir_stats<'a>(dir: &'a Dir, path: &'a Path) -> Result<ReadDirStats<'a>> {
     Ok(ReadDirStats {
         dir,
         path,
@@ -259,6 +259,6 @@ pub fn read_dir_stats<'a>(dir: &'a Dir, path: &'a Path) -> Result<ReadDirStats<'
     })
 }
 
-pub fn read_root_id(dir: &Dir, path: &Path) -> Result<FileId> {
+pub(super) fn read_root_id(dir: &Dir, path: &Path) -> Result<FileId> {
     read_file_id(dir, path)
 }

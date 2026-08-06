@@ -58,10 +58,12 @@ mod backend {
         }
 
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        pub struct RawFileType(libc::mode_t);
+        pub(crate) struct RawFileType(libc::mode_t);
     }
     #[cfg(unix)]
-    pub use unix::{FileTypeExt, RawFileType};
+    pub use unix::FileTypeExt;
+    #[cfg(unix)]
+    pub(super) use unix::RawFileType;
 
     #[cfg(windows)]
     mod windows {
@@ -162,7 +164,7 @@ mod backend {
         }
 
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub struct RawFileType {
+        pub(crate) struct RawFileType {
             attrs: FILE_FLAGS_AND_ATTRIBUTES,
             reparse_tag: u32,
         }
@@ -176,6 +178,8 @@ mod backend {
     }
 
     #[cfg(windows)]
-    pub use windows::{FileTypeExt, RawFileType};
+    pub use windows::FileTypeExt;
+    #[cfg(windows)]
+    pub(super) use windows::RawFileType;
 }
 pub use backend::FileTypeExt;
