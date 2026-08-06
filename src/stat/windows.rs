@@ -172,7 +172,7 @@ impl<'a> ReadDirStats<'a> {
     ///
     /// Returns `None` for "." and ".."
     fn next_entry(&mut self, offset: usize) -> Option<RawEntry> {
-        // SAFETY for all unsafe blocks in this function:
+        // SAFETY: (for all unsafe blocks in this function)
         // `buffer[offset]` should be a valid structure.
         // We use `read_unaligned`s to ensure the correctness because windows API doesn't
         // guarantee the offset always has a 8 byte alignment and compiler optimization
@@ -184,6 +184,7 @@ impl<'a> ReadDirStats<'a> {
                 .add(offset)
                 .cast::<FILE_ID_EXTD_DIR_INFO>()
         };
+        // SAFETY: see the comment above
         let next_offset = unsafe { (&raw const (*info).NextEntryOffset).read_unaligned() };
         if next_offset == 0 {
             self.state = ReadDirStatsState::NeedFill { restart: false }
@@ -206,27 +207,31 @@ impl<'a> ReadDirStats<'a> {
             return None;
         }
         let file_name = OsString::from_wide(name);
-        // All files under the root have the same volume serial number because we don't support mount point
-        // for now.
-        let file_id = FileId {
-            volume_serial_number: self.volume_serial_number,
-            file_id: unsafe { (&raw const (*info).FileId).read_unaligned() },
-        };
-        let mtime = unsafe { RawMtime((&raw const (*info).LastWriteTime).read_unaligned()) };
-        let size = unsafe { (&raw const (*info).EndOfFile).read_unaligned() as u64 };
-        let file_type = unsafe {
-            let attrs =
-                FILE_FLAGS_AND_ATTRIBUTES((&raw const (*info).FileAttributes).read_unaligned());
-            let reparse_tag = (&raw const (*info).ReparsePointTag).read_unaligned();
-            FileType::from_raw(attrs, reparse_tag)
-        };
-        Some(RawEntry {
-            file_name,
-            file_id,
-            mtime,
-            size,
-            file_type,
-        })
+
+        // SAFETY: see the comment at the top of this function
+        unsafe {
+            // All files under the root have the same volume serial number because we don't support mount point
+            // for now.
+            let file_id = FileId {
+                volume_serial_number: self.volume_serial_number,
+                file_id: (&raw const (*info).FileId).read_unaligned(),
+            };
+            let mtime = RawMtime((&raw const (*info).LastWriteTime).read_unaligned());
+            let size = (&raw const (*info).EndOfFile).read_unaligned() as u64;
+            let file_type = {
+                let attrs =
+                    FILE_FLAGS_AND_ATTRIBUTES((&raw const (*info).FileAttributes).read_unaligned());
+                let reparse_tag = (&raw const (*info).ReparsePointTag).read_unaligned();
+                FileType::from_raw(attrs, reparse_tag)
+            };
+            Some(RawEntry {
+                file_name,
+                file_id,
+                mtime,
+                size,
+                file_type,
+            })
+        }
     }
 }
 
