@@ -20,16 +20,36 @@ pub fn collect_changes(diff: impl IntoIterator<Item = Result<Change, Error>>) ->
     diff.into_iter().map(Result::unwrap).collect()
 }
 
-pub fn check_changes(changes: Vec<Change>, expected_changes: Vec<Change>, ignore_order: bool) {
+#[track_caller]
+pub fn check_changes(
+    changes: impl IntoIterator<Item = Change>,
+    expected_changes: impl IntoIterator<Item = Change>,
+    ignore_order: bool,
+) {
     if ignore_order {
         assert_eq!(
             changes.into_iter().collect::<HashSet<_>>(),
             expected_changes.into_iter().collect::<HashSet<_>>()
         );
     } else {
-        assert_eq!(changes, expected_changes);
+        assert_eq!(
+            changes.into_iter().collect::<Vec<_>>(),
+            expected_changes.into_iter().collect::<Vec<_>>()
+        );
     }
 }
+
+macro_rules! check_diff {
+    ($old:expr, $new:expr, $expected:expr, $ignore_order:expr) => {
+        let changes = collect_changes($new.diff(&$old).unwrap());
+        check_changes(changes, $expected, $ignore_order);
+    };
+
+    ($old:expr, $new:expr, $expected:expr) => {
+        check_diff!($old, $new, $expected, false);
+    };
+}
+pub(crate) use check_diff;
 
 #[derive(Debug)]
 pub struct TestDir {
@@ -66,13 +86,14 @@ pub fn run_scenario<C: TestCheckpoint>(scenario: Scenario, instable_order: bool)
     let checkpoint0 = C::capture(path).unwrap();
     (scenario.ops)(dir);
     let checkpoint1 = C::capture(path).unwrap();
-    let diff = checkpoint1.diff(&checkpoint0).unwrap();
-    let changes = collect_changes(diff);
-    check_changes(changes, scenario.expected_changes, instable_order);
+    check_diff!(
+        checkpoint0,
+        checkpoint1,
+        scenario.expected_changes,
+        instable_order
+    );
     let new_checkpoint = C::capture(path).unwrap();
-    let new_diff = new_checkpoint.diff(&checkpoint1).unwrap();
-    let new_changes = collect_changes(new_diff);
-    assert!(new_changes.is_empty());
+    check_diff!(checkpoint1, new_checkpoint, []);
 }
 
 pub fn create_dir(dir: &Dir, path: impl AsRef<Path>) -> std::io::Result<()> {

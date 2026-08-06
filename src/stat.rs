@@ -181,7 +181,7 @@ enum DiffIterState {
 pub struct DiffIter {
     old: Arc<StatEntries>,
     new: Arc<StatEntries>,
-    new_by_file_id: HashMap<FileId, SmallVec<[usize; 1]>>,
+    new_by_file_id: HashMap<(FileId, FileType), SmallVec<[usize; 1]>>,
     // i, maybe_replaced_by_j_unmatched if there is one in new that has the same path
     old_unmatched: Vec<(usize, Option<usize>)>,
     // j, maybe_replaces_i if there is one in old that has the same path
@@ -279,7 +279,10 @@ impl DiffIter {
                     self.new_unmatched.push((j, None));
                     j += 1;
                 }
-                Ordering::Equal if old_entry.file_id == new_entry.file_id => {
+                Ordering::Equal
+                    if old_entry.file_id == new_entry.file_id
+                        && old_entry.file_type == new_entry.file_type =>
+                {
                     // Same file. Just check if it's modified
                     i += 1;
                     j += 1;
@@ -308,13 +311,14 @@ impl DiffIter {
             }
             let (entry_i, maybe_replaced_by_j_unmatched) = self.old_unmatched[i_unmatched];
             let entry = &self.old.0[entry_i];
-            if let Some(renamed_indices) = self.new_by_file_id.get_mut(&entry.file_id) {
+            let key = (entry.file_id, entry.file_type);
+            if let Some(renamed_indices) = self.new_by_file_id.get_mut(&key) {
                 // Old is moved to a new file
                 let j_unmatched = renamed_indices
                     .pop()
                     .expect("if the previous get_mut succeeded, the small vec must not be empty");
                 if renamed_indices.is_empty() {
-                    self.new_by_file_id.remove(&entry.file_id);
+                    self.new_by_file_id.remove(&key);
                 }
                 debug_assert!(
                     !self.new_is_claimed[j_unmatched],
@@ -400,8 +404,9 @@ impl DiffIter {
         self.new_by_file_id.clear();
         // Construct `new_by_file_id` reversely so that we can pop from it
         for (j_unmatched, (entry_j, _)) in self.new_unmatched.iter().enumerate().rev() {
+            let entry = &self.new.0[*entry_j];
             self.new_by_file_id
-                .entry(self.new.0[*entry_j].file_id)
+                .entry((entry.file_id, entry.file_type))
                 .or_default()
                 .push(j_unmatched);
         }
@@ -413,98 +418,108 @@ impl DiffIter {
 
 #[cfg(test)]
 mod tests {
-
-    use std::collections::HashSet;
-
     use super::*;
 
     use crate::test_utils::{
-        EXAMPLE_CHANGES, Scenario, TestCheckpoint, TestDir, check_changes, collect_changes,
-        copy_file, create_file, create_hard_link, delete_file, example_setup, make_changes,
-        modify_file, rename_file, run_scenario,
+        EXAMPLE_CHANGES, Scenario, TestCheckpoint, TestDir, check_changes, check_diff,
+        collect_changes, copy_file, create_file, create_hard_link, delete_file, example_setup,
+        make_changes, modify_file, rename_file, run_scenario,
     };
 
     // --- Tests for the state machine without touching the file system ---
 
-    // path, file_id, size - use size instead of mtime to distinguish files
-    fn entries(rows: &[(&str, u64, u64)]) -> Arc<StatEntries> {
-        Arc::new(StatEntries(
-            rows.iter()
-                .map(|(path, file_id, size)| StatEntry {
-                    path: PathBuf::from(path),
-                    file_id: FileId::mock(*file_id),
-                    mtime: RawMtime::mock(0),
-                    size: *size,
-                    file_type: FileType::file(),
-                })
-                .collect(),
-        ))
+    impl StatCheckpoint {
+        /// Creates a stat checkpoint from a list of entries
+        ///
+        /// Element type is:
+        /// - path
+        /// - file_id
+        /// - size - use size instead of mtime to distinguish files
+        /// - file_type
+        fn mock_typed(rows: impl IntoIterator<Item = (&'static str, u64, u64, FileType)>) -> Self {
+            Self {
+                entries: Arc::new(StatEntries(
+                    rows.into_iter()
+                        .map(|(path, file_id, size, file_type)| StatEntry {
+                            path: PathBuf::from(path),
+                            file_id: FileId::mock(file_id),
+                            mtime: RawMtime::mock(0),
+                            size,
+                            file_type,
+                        })
+                        .collect(),
+                )),
+            }
+        }
+        fn mock(rows: impl IntoIterator<Item = (&'static str, u64, u64)>) -> Self {
+            Self::mock_typed(
+                rows.into_iter()
+                    .map(|(path, file_id, size)| (path, file_id, size, FileType::file())),
+            )
+        }
     }
 
-    fn diff_of(old: &[(&str, u64, u64)], new: &[(&str, u64, u64)]) -> HashSet<Change> {
-        collect_changes(DiffIter::new(entries(old), entries(new)))
-            .into_iter()
-            .collect()
-    }
-
-    macro_rules! check_diff {
+    macro_rules! check_mock_diff {
         ($old:expr, $new:expr, $expected:expr) => {
-            assert_eq!(diff_of($old, $new), $expected.into_iter().collect());
+            let old = StatCheckpoint::mock($old);
+            let new = StatCheckpoint::mock($new);
+            check_diff!(old, new, $expected, true);
         };
     }
+
     #[test]
     fn diff_edge_cases() {
         // create a hard link
-        check_diff!(
-            &[("a", 1, 0)],
-            &[("a", 1, 0), ("b", 1, 0)],
+        check_mock_diff!(
+            [("a", 1, 0)],
+            [("a", 1, 0), ("b", 1, 0)],
             [Change::create("b", FileType::file())]
         );
         // delete a hard link
-        check_diff!(
-            &[("a", 1, 0), ("b", 1, 0)],
-            &[("a", 1, 0)],
+        check_mock_diff!(
+            [("a", 1, 0), ("b", 1, 0)],
+            [("a", 1, 0)],
             [Change::delete("b", FileType::file())]
         );
         // move a hard link
-        check_diff!(
-            &[("a", 1, 0), ("b", 1, 0)],
-            &[("a", 1, 0), ("c", 1, 0)],
+        check_mock_diff!(
+            [("a", 1, 0), ("b", 1, 0)],
+            [("a", 1, 0), ("c", 1, 0)],
             [Change::rename("b", "c", false)]
         );
         // replace in place - a new file with the same name is created
-        check_diff!(&[("a", 1, 0)], &[("a", 2, 0)], [Change::modify("a")]);
+        check_mock_diff!([("a", 1, 0)], [("a", 2, 0)], [Change::modify("a")]);
         // rename a file over an existing one
-        check_diff!(
-            &[("a", 1, 0), ("b", 2, 0)],
-            &[("a", 2, 0)],
+        check_mock_diff!(
+            [("a", 1, 0), ("b", 2, 0)],
+            [("a", 2, 0)],
             [
                 Change::delete("a", FileType::file()),
                 Change::rename("b", "a", false)
             ]
         );
         // rename a file and create another one with its old name
-        check_diff!(
-            &[("a", 1, 0)],
-            &[("a", 2, 0), ("b", 1, 0)],
+        check_mock_diff!(
+            [("a", 1, 0)],
+            [("a", 2, 0), ("b", 1, 0)],
             [
                 Change::rename("a", "b", false),
                 Change::create("a", FileType::file())
             ]
         );
         // swap two files
-        check_diff!(
-            &[("a", 1, 0), ("b", 2, 0)],
-            &[("a", 2, 0), ("b", 1, 0)],
+        check_mock_diff!(
+            [("a", 1, 0), ("b", 2, 0)],
+            [("a", 2, 0), ("b", 1, 0)],
             [
                 Change::rename("a", "b", false),
                 Change::rename("b", "a", false)
             ]
         );
         // all created
-        check_diff!(
-            &[],
-            &[("a", 1, 0), ("b", 2, 0), ("c", 3, 0)],
+        check_mock_diff!(
+            [],
+            [("a", 1, 0), ("b", 2, 0), ("c", 3, 0)],
             [
                 Change::create("a", FileType::file()),
                 Change::create("b", FileType::file()),
@@ -512,9 +527,9 @@ mod tests {
             ]
         );
         // all deleted
-        check_diff!(
-            &[("a", 1, 0), ("b", 2, 0), ("c", 3, 0)],
-            &[],
+        check_mock_diff!(
+            [("a", 1, 0), ("b", 2, 0), ("c", 3, 0)],
+            [],
             [
                 Change::delete("a", FileType::file()),
                 Change::delete("b", FileType::file()),
@@ -522,7 +537,23 @@ mod tests {
             ]
         );
         // both empty
-        check_diff!(&[], &[], []);
+        check_mock_diff!([], [], []);
+    }
+
+    #[test]
+    fn file_id_reuse() {
+        // A file id is reused by a file with a differen type
+        let old = StatCheckpoint::mock([("a", 1, 0)]);
+        let new = StatCheckpoint::mock_typed([("a", 1, 0, FileType::dir())]);
+        check_diff!(
+            old,
+            new,
+            [
+                Change::delete("a", FileType::file()),
+                Change::create("a", FileType::dir())
+            ],
+            true
+        );
     }
 
     // --- Tests on a real directory ---
@@ -595,9 +626,7 @@ mod tests {
         let checkpoint0 = StatCheckpoint::capture(path).unwrap();
         rename_file(dir, "b", "c").unwrap();
         let checkpoint1 = StatCheckpoint::capture(path).unwrap();
-        let diff = checkpoint1.diff(&checkpoint0).unwrap();
-        let changes = collect_changes(diff);
-        assert_eq!(changes, vec![Change::rename("b", "c", false)]);
+        check_diff!(checkpoint0, checkpoint1, [Change::rename("b", "c", false)]);
     }
 
     #[test]
@@ -611,9 +640,7 @@ mod tests {
         delete_file(dir, "a").unwrap();
         rename_file(dir, "a.tmp", "a").unwrap();
         let checkpoint1 = StatCheckpoint::capture(path).unwrap();
-        let diff = checkpoint1.diff(&checkpoint0).unwrap();
-        let changes = collect_changes(diff);
-        assert_eq!(changes, vec![Change::modify("a")]);
+        check_diff!(checkpoint0, checkpoint1, [Change::modify("a")]);
     }
 
     #[test]
@@ -625,15 +652,14 @@ mod tests {
         let checkpoint0 = StatCheckpoint::capture(path).unwrap();
         rename_file(dir, "b", "a").unwrap();
         let checkpoint1 = StatCheckpoint::capture(path).unwrap();
-        let diff = checkpoint1.diff(&checkpoint0).unwrap();
-        let changes = collect_changes(diff);
-        check_changes(
-            changes,
-            vec![
+        check_diff!(
+            checkpoint0,
+            checkpoint1,
+            [
                 Change::delete("a", FileType::file()),
                 Change::rename("b", "a", false),
             ],
-            true,
+            true
         );
     }
 }
