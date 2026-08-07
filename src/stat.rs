@@ -23,9 +23,7 @@ use crate::{
     Change, Error, ExactDiff, FileType,
     diff::ExactDiffInner,
     error::Result,
-    stat::{
-        backend::{FileId, RawTimestamp, ScanContext},
-    },
+    stat::backend::{FileId, RawTimestamp, ScanContext},
 };
 
 trait WalkDirCallback: FnMut(StatEntry) -> Result<()> {}
