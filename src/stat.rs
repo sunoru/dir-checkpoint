@@ -23,7 +23,9 @@ use crate::{
     Change, Error, ExactDiff, FileType,
     diff::ExactDiffInner,
     error::Result,
-    stat::backend::{FileId, RawMtime},
+    stat::{
+        backend::{FileId, RawTimestamp, ScanContext},
+    },
 };
 
 trait WalkDirCallback: FnMut(StatEntry) -> Result<()> {}
@@ -33,17 +35,24 @@ impl<T: FnMut(StatEntry) -> Result<()>> WalkDirCallback for T {}
 pub(crate) struct RawEntry {
     file_name: OsString,
     file_id: FileId,
-    mtime: RawMtime,
+    modification_time: RawTimestamp,
+    birth_time: RawTimestamp,
     size: u64,
     file_type: FileType,
 }
 
-fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()> {
-    for entry in backend::read_dir_stats(dir, &prefix)? {
+fn scan(
+    ctx: &ScanContext,
+    dir: &Dir,
+    prefix: PathBuf,
+    cb: &mut impl WalkDirCallback,
+) -> Result<()> {
+    for entry in backend::read_dir_stats(ctx, dir, &prefix)? {
         let RawEntry {
             file_name,
             file_id,
-            mtime,
+            modification_time: mtime,
+            birth_time,
             size,
             file_type,
         } = entry?;
@@ -54,16 +63,18 @@ fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()>
                 path: path.clone(),
                 file_id,
                 mtime,
+                birth_time,
                 size,
                 file_type,
             })?;
             let subdir = dir.open_dir(file_name).map_err(|e| Error::io(&path, e))?;
-            scan(&subdir, path, cb)?;
+            scan(ctx, &subdir, path, cb)?;
         } else {
             cb(StatEntry {
                 path,
                 file_id,
                 mtime,
+                birth_time,
                 size,
                 file_type,
             })?;
@@ -72,18 +83,19 @@ fn scan(dir: &Dir, prefix: PathBuf, cb: &mut impl WalkDirCallback) -> Result<()>
     Ok(())
 }
 
-fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<FileId> {
+fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<(FileId, bool)> {
     let root = Dir::open_ambient_dir(path, ambient_authority()).map_err(|e| Error::io(path, e))?;
-    let root_id = backend::read_root_id(&root, path)?;
-    scan(&root, PathBuf::new(), &mut cb)?;
-    Ok(root_id)
+    let (root_id, ctx) = backend::read_root(&root, path)?;
+    scan(&ctx, &root, PathBuf::new(), &mut cb)?;
+    Ok((root_id, ctx.has_birth_time()))
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct StatEntry {
     pub path: PathBuf,
     pub file_id: FileId,
-    pub mtime: RawMtime,
+    pub mtime: RawTimestamp,
+    pub birth_time: RawTimestamp,
     pub size: u64,
     pub file_type: FileType,
 }
@@ -100,15 +112,28 @@ impl StatEntry {
     fn is_modified(&self, other: &Self) -> bool {
         self.mtime != other.mtime || (!self.file_type.is_dir() && self.size != other.size)
     }
+
+    fn is_same_file(&self, other: &Self, use_birth_time: bool) -> bool {
+        self.file_id == other.file_id
+            && self.file_type == other.file_type
+            && (!use_birth_time || self.birth_time == other.birth_time)
+    }
 }
 
 // sorted by path
 #[derive(Debug, Clone)]
-struct StatEntries(Vec<StatEntry>);
+struct StatEntries {
+    entries: Vec<StatEntry>,
+    has_birth_time: bool,
+}
+
 impl StatEntries {
-    fn new(mut entries: Vec<StatEntry>) -> Self {
+    fn new(mut entries: Vec<StatEntry>, has_birth_time: bool) -> Self {
         entries.sort_by(|a, b| a.path.cmp(&b.path));
-        Self(entries)
+        Self {
+            entries,
+            has_birth_time,
+        }
     }
 }
 
@@ -123,13 +148,13 @@ impl StatCheckpoint {
     /// Captures the current state of a directory.
     pub fn capture(path: impl AsRef<Path>) -> Result<Self> {
         let mut entries = Vec::new();
-        let root_id = walk_dir(path.as_ref(), |entry| {
+        let (root_id, has_birth_time) = walk_dir(path.as_ref(), |entry| {
             entries.push(entry);
             Ok(())
         })?;
         Ok(Self {
             root_id,
-            entries: Arc::new(StatEntries::new(entries)),
+            entries: Arc::new(StatEntries::new(entries, has_birth_time)),
         })
     }
 
@@ -183,11 +208,17 @@ enum DiffIterState {
     ResolveUnmatched { j_unmatched: usize },
     Done,
 }
+
+// file ID, file type, btime (unknown if !has_birth_time)
+type FileKey = (FileId, FileType, RawTimestamp);
+
 #[derive(Debug, Clone)]
 pub(crate) struct DiffIter {
     old: Arc<StatEntries>,
     new: Arc<StatEntries>,
-    new_by_file_id: HashMap<(FileId, FileType), SmallVec<[usize; 1]>>,
+    // true only when both sides have birth time
+    use_birth_time: bool,
+    new_by_file_id: HashMap<FileKey, SmallVec<[usize; 1]>>,
     // i, maybe_replaced_by_j_unmatched if there is one in new that has the same path
     old_unmatched: Vec<(usize, Option<usize>)>,
     // j, maybe_replaces_i if there is one in old that has the same path
@@ -242,9 +273,11 @@ impl Iterator for DiffIter {
 
 impl DiffIter {
     fn new(old: Arc<StatEntries>, new: Arc<StatEntries>) -> Self {
+        let use_birth_time = old.has_birth_time && new.has_birth_time;
         Self {
             old,
             new,
+            use_birth_time,
             state: DiffIterState::MatchByPath { i: 0, j: 0 },
             new_by_file_id: HashMap::new(),
             old_unmatched: Vec::new(),
@@ -253,23 +286,33 @@ impl DiffIter {
             pending: None,
         }
     }
+
+    fn file_key(&self, entry: &StatEntry) -> FileKey {
+        let birth_time = if self.use_birth_time {
+            entry.birth_time
+        } else {
+            RawTimestamp::UNKNOWN
+        };
+        (entry.file_id, entry.file_type, birth_time)
+    }
+
     // returns (next_i, next_j, change)
     //     or None if iteration is done
     fn step_match_by_path(&mut self, mut i: usize, mut j: usize) -> Option<(usize, usize, Change)> {
         loop {
-            let old_entry = if i < self.old.0.len() {
-                &self.old.0[i]
+            let old_entry = if i < self.old.entries.len() {
+                &self.old.entries[i]
             } else {
-                while j < self.new.0.len() {
+                while j < self.new.entries.len() {
                     self.new_unmatched.push((j, None));
                     j += 1
                 }
                 return None;
             };
-            let new_entry = if j < self.new.0.len() {
-                &self.new.0[j]
+            let new_entry = if j < self.new.entries.len() {
+                &self.new.entries[j]
             } else {
-                while i < self.old.0.len() {
+                while i < self.old.entries.len() {
                     self.old_unmatched.push((i, None));
                     i += 1
                 }
@@ -285,10 +328,7 @@ impl DiffIter {
                     self.new_unmatched.push((j, None));
                     j += 1;
                 }
-                Ordering::Equal
-                    if old_entry.file_id == new_entry.file_id
-                        && old_entry.file_type == new_entry.file_type =>
-                {
+                Ordering::Equal if old_entry.is_same_file(new_entry, self.use_birth_time) => {
                     // Same file. Just check if it's modified
                     i += 1;
                     j += 1;
@@ -316,8 +356,8 @@ impl DiffIter {
                 return None;
             }
             let (entry_i, maybe_replaced_by_j_unmatched) = self.old_unmatched[i_unmatched];
-            let entry = &self.old.0[entry_i];
-            let key = (entry.file_id, entry.file_type);
+            let entry = &self.old.entries[entry_i];
+            let key = self.file_key(entry);
             if let Some(renamed_indices) = self.new_by_file_id.get_mut(&key) {
                 // Old is moved to a new file
                 let j_unmatched = renamed_indices
@@ -337,7 +377,7 @@ impl DiffIter {
                     self.new_unmatched[replaced_by_j_unmatched].1 = None;
                 }
 
-                let new_entry = &self.new.0[self.new_unmatched[j_unmatched].0];
+                let new_entry = &self.new.entries[self.new_unmatched[j_unmatched].0];
                 return Some((
                     i_unmatched + 1,
                     Change::rename(&entry.path, &new_entry.path, new_entry.is_modified(entry)),
@@ -362,7 +402,7 @@ impl DiffIter {
                 return None;
             }
             let (entry_j, maybe_replaces_i) = self.new_unmatched[j_unmatched];
-            let entry = &self.new.0[entry_j];
+            let entry = &self.new.entries[entry_j];
             match (self.new_is_claimed[j_unmatched], maybe_replaces_i) {
                 (false, None) => {
                     // Not claimed, no old file to replace
@@ -373,7 +413,7 @@ impl DiffIter {
                 }
                 (false, Some(i)) => {
                     // Not claimed, old file to replace
-                    let old_entry = &self.old.0[i];
+                    let old_entry = &self.old.entries[i];
                     debug_assert!(old_entry.path == entry.path);
                     if old_entry.file_type == entry.file_type {
                         // If the file type is the same, it's a modified file
@@ -395,7 +435,7 @@ impl DiffIter {
                 (true, Some(i)) => {
                     // Claimed and there's an old file in the same place
                     // The old file was deleted
-                    let old_entry = &self.old.0[i];
+                    let old_entry = &self.old.entries[i];
                     debug_assert!(old_entry.path == entry.path);
                     return Some((
                         j_unmatched + 1,
@@ -410,9 +450,10 @@ impl DiffIter {
         self.new_by_file_id.clear();
         // Construct `new_by_file_id` reversely so that we can pop from it
         for (j_unmatched, (entry_j, _)) in self.new_unmatched.iter().enumerate().rev() {
-            let entry = &self.new.0[*entry_j];
+            let entry = &self.new.entries[*entry_j];
+            let key = self.file_key(entry);
             self.new_by_file_id
-                .entry((entry.file_id, entry.file_type))
+                .entry(key)
                 .or_default()
                 .push(j_unmatched);
         }
@@ -440,28 +481,43 @@ mod tests {
         /// Element type is:
         /// - path
         /// - file_id
+        /// - birth_time
         /// - size - use size instead of mtime to distinguish files
         /// - file_type
-        fn mock_typed(rows: impl IntoIterator<Item = (&'static str, u64, u64, FileType)>) -> Self {
+        fn mock_full(
+            rows: impl IntoIterator<Item = (&'static str, u64, i64, u64, FileType)>,
+            has_birth_time: bool,
+        ) -> Self {
             Self {
                 root_id: FileId::mock(0),
-                entries: Arc::new(StatEntries(
+                entries: Arc::new(StatEntries::new(
                     rows.into_iter()
-                        .map(|(path, file_id, size, file_type)| StatEntry {
+                        .map(|(path, file_id, birth_time, size, file_type)| StatEntry {
                             path: PathBuf::from(path),
                             file_id: FileId::mock(file_id),
-                            mtime: RawMtime::mock(0),
+                            birth_time: RawTimestamp::mock(birth_time),
+                            mtime: RawTimestamp::mock(0),
                             size,
                             file_type,
                         })
                         .collect(),
+                    has_birth_time,
                 )),
             }
         }
         fn mock(rows: impl IntoIterator<Item = (&'static str, u64, u64)>) -> Self {
-            Self::mock_typed(
+            Self::mock_full(
                 rows.into_iter()
-                    .map(|(path, file_id, size)| (path, file_id, size, FileType::file())),
+                    .map(|(path, file_id, size)| (path, file_id, 0, size, FileType::file())),
+                true,
+            )
+        }
+        fn mock_birth(rows: impl IntoIterator<Item = (&'static str, u64, i64)>) -> Self {
+            Self::mock_full(
+                rows.into_iter().map(|(path, file_id, birth_time)| {
+                    (path, file_id, birth_time, 0, FileType::file())
+                }),
+                true,
             )
         }
     }
@@ -470,6 +526,13 @@ mod tests {
         ($old:expr, $new:expr, $expected:expr) => {
             let old = StatCheckpoint::mock($old);
             let new = StatCheckpoint::mock($new);
+            check_diff!(old, new, $expected, true);
+        };
+    }
+    macro_rules! check_mock_birth_diff {
+        ($old:expr, $new:expr, $expected:expr) => {
+            let old = StatCheckpoint::mock_birth($old);
+            let new = StatCheckpoint::mock_birth($new);
             check_diff!(old, new, $expected, true);
         };
     }
@@ -551,7 +614,7 @@ mod tests {
     fn file_id_reuse() {
         // A file id is reused by a file with a differen type
         let old = StatCheckpoint::mock([("a", 1, 0)]);
-        let new = StatCheckpoint::mock_typed([("a", 1, 0, FileType::dir())]);
+        let new = StatCheckpoint::mock_full([("a", 1, 100, 0, FileType::dir())], true);
         check_diff!(
             old,
             new,
@@ -561,6 +624,45 @@ mod tests {
             ],
             true
         );
+    }
+
+    #[test]
+    fn birth_time_blocks_file_id_reuse() {
+        // A file id is reused by a file with the same content.
+        // Without birth time, it is indistinguishable from a rename.
+        check_mock_birth_diff!(
+            [("a", 1, 100)],
+            [("b", 1, 200)],
+            [
+                Change::delete("a", FileType::file()),
+                Change::create("b", FileType::file())
+            ]
+        );
+        // A real rename should still be detectable.
+        check_mock_birth_diff!(
+            [("a", 1, 100)],
+            [("b", 1, 100)],
+            [Change::rename("a", "b", false)]
+        );
+        // Replaced in place with a reused file ID - should still be a modification anyway.
+        check_mock_birth_diff!([("a", 1, 100)], [("a", 1, 200)], [Change::modify("a")]);
+    }
+
+    /// On some platforms/file systems, birth time is not recorded.
+    /// This ensures their behavior is consistent.
+    #[test]
+    fn no_birth_time() {
+        let old = StatCheckpoint::mock_full([("a", 1, 100, 0, FileType::file())], false);
+        let new = StatCheckpoint::mock_full([("b", 1, 200, 0, FileType::file())], false);
+        check_diff!(old, new, [Change::rename("a", "b", false)]);
+
+        let old = StatCheckpoint::mock_full([("a", 1, 100, 0, FileType::file())], true);
+        let new = StatCheckpoint::mock_full([("b", 1, 200, 0, FileType::file())], false);
+        check_diff!(old, new, [Change::rename("a", "b", false)]);
+
+        let old = StatCheckpoint::mock_full([("a", 1, 100, 0, FileType::file())], false);
+        let new = StatCheckpoint::mock_full([("b", 1, 200, 0, FileType::file())], true);
+        check_diff!(old, new, [Change::rename("a", "b", false)]);
     }
 
     // --- Tests on a real directory ---
@@ -668,5 +770,29 @@ mod tests {
             ],
             true
         );
+    }
+
+    #[test]
+    fn birth_time_availability_is_stable() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        example_setup(dir).unwrap();
+        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
+        make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
+        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
+        assert_eq!(
+            checkpoint0.entries.has_birth_time,
+            checkpoint1.entries.has_birth_time
+        );
+        if checkpoint0.entries.has_birth_time {
+            assert!(
+                checkpoint0
+                    .entries
+                    .entries
+                    .iter()
+                    .any(|e| e.birth_time != RawTimestamp::UNKNOWN),
+                "has_birth_time is set but every entry reported UNKNOWN"
+            );
+        }
     }
 }

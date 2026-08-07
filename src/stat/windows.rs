@@ -1,6 +1,5 @@
 use core::slice;
 use std::{
-    cmp::Ordering,
     ffi::OsString,
     fmt::Debug,
     hash::Hash,
@@ -53,33 +52,26 @@ impl Hash for FileId {
 /// Raw mtime
 ///
 /// `i64` is the number of 100ns intervals since 1601-01-01
-#[derive(Debug, Clone)]
-pub(crate) struct RawMtime(i64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct RawTimestamp(i64);
 
-impl PartialOrd for RawMtime {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
+impl RawTimestamp {
+    pub(crate) const UNKNOWN: Self = Self(0);
 
-impl Ord for RawMtime {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.cmp(&other.0)
-    }
-}
-
-impl PartialEq for RawMtime {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-
-impl Eq for RawMtime {}
-
-#[cfg(test)]
-impl RawMtime {
+    #[cfg(test)]
     pub(crate) fn mock(t: i64) -> Self {
         Self(t)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ScanContext {
+    volume_serial_number: u64,
+}
+
+impl ScanContext {
+    pub(crate) fn has_birth_time(&self) -> bool {
+        true
     }
 }
 
@@ -105,14 +97,14 @@ impl Debug for Buffer {
 /// WARNING: each `Dir` can only have one `ReadDirStats` at a time.
 #[derive(Debug)]
 pub(crate) struct ReadDirStats<'a> {
+    ctx: &'a ScanContext,
     dir: &'a Dir,
     path: &'a Path,
-    volume_serial_number: u64,
     buffer: Box<Buffer>,
     state: ReadDirStatsState,
 }
 
-impl<'a> Iterator for ReadDirStats<'a> {
+impl Iterator for ReadDirStats<'_> {
     type Item = Result<RawEntry>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -213,10 +205,12 @@ impl<'a> ReadDirStats<'a> {
             // All files under the root have the same volume serial number because we don't support mount point
             // for now.
             let file_id = FileId {
-                volume_serial_number: self.volume_serial_number,
+                volume_serial_number: self.ctx.volume_serial_number,
                 file_id: (&raw const (*info).FileId).read_unaligned(),
             };
-            let mtime = RawMtime((&raw const (*info).LastWriteTime).read_unaligned());
+            let modification_time =
+                RawTimestamp((&raw const (*info).LastWriteTime).read_unaligned());
+            let birth_time = RawTimestamp((&raw const (*info).CreationTime).read_unaligned());
             let size = (&raw const (*info).EndOfFile).read_unaligned() as u64;
             let file_type = {
                 let attrs =
@@ -227,7 +221,8 @@ impl<'a> ReadDirStats<'a> {
             Some(RawEntry {
                 file_name,
                 file_id,
-                mtime,
+                modification_time,
+                birth_time,
                 size,
                 file_type,
             })
@@ -254,16 +249,26 @@ fn read_file_id(dir: &Dir, path: &Path) -> Result<FileId> {
     }
 }
 
-pub(super) fn read_dir_stats<'a>(dir: &'a Dir, path: &'a Path) -> Result<ReadDirStats<'a>> {
+pub(super) fn read_dir_stats<'a>(
+    ctx: &'a ScanContext,
+    dir: &'a Dir,
+    path: &'a Path,
+) -> Result<ReadDirStats<'a>> {
     Ok(ReadDirStats {
+        ctx,
         dir,
         path,
-        volume_serial_number: read_file_id(dir, path)?.volume_serial_number,
         buffer: Box::new(Buffer([0; READ_BUFFER_SIZE])),
         state: ReadDirStatsState::NeedFill { restart: true },
     })
 }
 
-pub(super) fn read_root_id(dir: &Dir, path: &Path) -> Result<FileId> {
-    read_file_id(dir, path)
+pub(super) fn read_root(dir: &Dir, path: &Path) -> Result<(FileId, ScanContext)> {
+    let root_id = read_file_id(dir, path)?;
+    Ok((
+        root_id,
+        ScanContext {
+            volume_serial_number: root_id.volume_serial_number,
+        },
+    ))
 }
