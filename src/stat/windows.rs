@@ -177,7 +177,7 @@ impl Iterator for ReadDirStats<'_> {
     }
 }
 
-impl<'a> ReadDirStats<'a> {
+impl ReadDirStats<'_> {
     fn fill_buffer(&mut self, restart: bool) -> Result<bool> {
         let handle = HANDLE(self.dir.as_raw_handle());
         let class = if restart {
