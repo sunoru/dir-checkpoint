@@ -3,6 +3,7 @@ use std::{
     ffi::OsString,
     fmt::Debug,
     hash::Hash,
+    io::{Read, Write},
     mem::MaybeUninit,
     os::windows::{ffi::OsStringExt, io::AsRawHandle},
     path::Path,
@@ -21,7 +22,15 @@ use windows::{
     core::HRESULT,
 };
 
-use crate::{Error, FileType, error::Result, stat::RawEntry};
+use crate::{
+    Error, FileType,
+    error::{DecodeError, Result},
+    format::{
+        DecodableV0, Encodable,
+        cursor::{Reader, Writer},
+    },
+    stat::RawEntry,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FileId {
@@ -49,7 +58,27 @@ impl Hash for FileId {
     }
 }
 
-/// Raw mtime
+impl Encodable for FileId {
+    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        writer.put(self.volume_serial_number)?;
+        writer.put(self.file_id.Identifier)
+    }
+}
+
+impl DecodableV0 for FileId {
+    fn decode_v0(reader: &mut Reader<impl Read>) -> std::result::Result<Self, DecodeError> {
+        let volume_serial_number = reader.take()?;
+        let file_id = reader.take()?;
+        Ok(Self {
+            volume_serial_number,
+            file_id: FILE_ID_128 {
+                Identifier: file_id,
+            },
+        })
+    }
+}
+
+/// Timestamp used for both mtime and btime
 ///
 /// `i64` is the number of 100ns intervals since 1601-01-01
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -61,6 +90,18 @@ impl RawTimestamp {
     #[cfg(test)]
     pub(crate) fn mock(t: i64) -> Self {
         Self(t)
+    }
+}
+
+impl Encodable for RawTimestamp {
+    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        writer.put(self.0)
+    }
+}
+
+impl DecodableV0 for RawTimestamp {
+    fn decode_v0(reader: &mut Reader<impl Read>) -> std::result::Result<Self, DecodeError> {
+        Ok(Self(reader.take()?))
     }
 }
 

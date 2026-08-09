@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use crate::format::header::{CheckpointKind, Platform};
+
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -7,6 +9,12 @@ pub enum Error {
         "the checkpoints were taken on different root directories; the root may have been replaced"
     )]
     RootMismatch,
+
+    #[error("too many nested directories. limit: {limit}")]
+    TooDeep { limit: usize },
+
+    #[error(transparent)]
+    Decode(#[from] DecodeError),
 
     #[error("failed to read {path}")]
     Io {
@@ -41,4 +49,38 @@ impl Error {
             source,
         }
     }
+}
+
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum DecodeError {
+    #[error("not a checkpoint")]
+    NotACheckpoint,
+
+    #[error("unknown {name} value in the checkpoint header : {value}")]
+    UnknownHeaderFlag { name: &'static str, value: u8 },
+
+    #[error("unexpected checkpoint kind (expected: {expected:?}, actual: {actual:?})")]
+    UnexpectedKind {
+        expected: CheckpointKind,
+        actual: CheckpointKind,
+    },
+
+    #[error("unexpected checkpoint platform (expected: {expected:?}, actual: {actual:?})")]
+    UnexpectedPlatform {
+        expected: Platform,
+        actual: Platform,
+    },
+
+    #[error("unsupported checkpoint version (max supported: {max_supported}, decoded: {decoded})")]
+    UnsupportedVersion { max_supported: u8, decoded: u8 },
+
+    #[error("corrupted")]
+    Corrupted,
+
+    #[error("unexpected trailing data after the checkpoint payload")]
+    TrailingData,
+
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }

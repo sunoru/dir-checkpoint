@@ -1,5 +1,6 @@
 use std::{
     ffi::OsString,
+    io::{Read, Write},
     os::fd::{AsFd, BorrowedFd},
     path::Path,
 };
@@ -7,7 +8,15 @@ use std::{
 use cap_std::fs::Dir;
 use rustix::fs::{AtFlags, Stat, fstat, statat};
 
-use crate::{Error, FileType, error::Result, stat::RawEntry};
+use crate::{
+    Error, FileType,
+    error::{DecodeError, Result},
+    format::{
+        DecodableV0, Encodable,
+        cursor::{Reader, Writer},
+    },
+    stat::RawEntry,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct FileId {
@@ -26,6 +35,21 @@ impl FileId {
     #[cfg(test)]
     pub(crate) fn mock(n: u64) -> Self {
         Self { dev: 0, ino: n }
+    }
+}
+
+impl Encodable for FileId {
+    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        writer.put(self.dev)?;
+        writer.put(self.ino)
+    }
+}
+
+impl DecodableV0 for FileId {
+    fn decode_v0(reader: &mut Reader<impl Read>) -> std::result::Result<Self, DecodeError> {
+        let dev = reader.take()?;
+        let ino = reader.take()?;
+        Ok(Self { dev, ino })
     }
 }
 
@@ -51,6 +75,24 @@ impl RawTimestamp {
             seconds: t,
             nanoseconds: 0,
         }
+    }
+}
+
+impl Encodable for RawTimestamp {
+    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        writer.put(self.seconds)?;
+        writer.put(self.nanoseconds)
+    }
+}
+
+impl DecodableV0 for RawTimestamp {
+    fn decode_v0(reader: &mut Reader<impl Read>) -> std::result::Result<Self, DecodeError> {
+        let seconds = reader.take()?;
+        let nanoseconds = reader.take()?;
+        Ok(Self {
+            seconds,
+            nanoseconds,
+        })
     }
 }
 

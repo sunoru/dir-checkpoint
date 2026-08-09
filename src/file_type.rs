@@ -1,3 +1,13 @@
+use std::io::{Read, Write};
+
+use crate::{
+    error::DecodeError,
+    format::{
+        DecodableV0, Encodable,
+        cursor::{Reader, Writer},
+    },
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileType {
     raw: backend::RawFileType,
@@ -8,7 +18,9 @@ mod backend {
 
     #[cfg(unix)]
     mod unix {
-        impl super::FileType {
+        use super::*;
+
+        impl FileType {
             pub(crate) const fn from_mode(mode: libc::mode_t) -> Self {
                 Self {
                     raw: RawFileType(mode & libc::S_IFMT),
@@ -29,6 +41,20 @@ mod backend {
             }
         }
 
+        impl Encodable for FileType {
+            fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+                writer.put(self.raw.0)
+            }
+        }
+
+        impl DecodableV0 for FileType {
+            fn decode_v0(reader: &mut Reader<impl Read>) -> Result<Self, DecodeError> {
+                Ok(Self {
+                    raw: RawFileType(reader.take()?),
+                })
+            }
+        }
+
         pub trait FileTypeExt {
             fn is_block_device(&self) -> bool;
             fn is_char_device(&self) -> bool;
@@ -36,7 +62,7 @@ mod backend {
             fn is_socket(&self) -> bool;
         }
 
-        impl FileTypeExt for super::FileType {
+        impl FileTypeExt for FileType {
             fn is_block_device(&self) -> bool {
                 self.is(libc::S_IFBLK)
             }
@@ -60,7 +86,9 @@ mod backend {
     pub(super) use unix::RawFileType;
 
     #[cfg(windows)]
-    mod windows {
+    mod windows_impl {
+        use super::*;
+
         use std::hash::Hash;
 
         use windows::{
@@ -79,7 +107,7 @@ mod backend {
             },
         };
 
-        impl super::FileType {
+        impl FileType {
             pub(crate) const fn from_raw(
                 attrs: FILE_FLAGS_AND_ATTRIBUTES,
                 reparse_tag: u32,
@@ -110,10 +138,29 @@ mod backend {
             fn has_tag(&self, tag: u32) -> bool {
                 self.raw.reparse_tag == tag
             }
+
             pub fn is_symlink(&self) -> bool {
                 self.has_tag(IO_REPARSE_TAG_SYMLINK)
                     || self.has_tag(IO_REPARSE_TAG_MOUNT_POINT)
                     || self.has_tag(IO_REPARSE_TAG_LX_SYMLINK as u32)
+            }
+        }
+
+        impl Encodable for FileType {
+            fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+                writer.put(self.raw.attrs.0)?;
+                writer.put(self.raw.reparse_tag)
+            }
+        }
+
+        impl DecodableV0 for FileType {
+            fn decode_v0(reader: &mut Reader<impl Read>) -> Result<Self, DecodeError> {
+                Ok(Self {
+                    raw: RawFileType {
+                        attrs: FILE_FLAGS_AND_ATTRIBUTES(reader.take()?),
+                        reparse_tag: reader.take()?,
+                    },
+                })
             }
         }
 
@@ -127,7 +174,7 @@ mod backend {
             fn is_char_device(&self) -> bool;
             fn is_block_device(&self) -> bool;
         }
-        impl FileTypeExt for super::FileType {
+        impl FileTypeExt for FileType {
             fn is_symlink_dir(&self) -> bool {
                 self.is_symlink() && self.is_directory()
             }
@@ -172,8 +219,8 @@ mod backend {
     }
 
     #[cfg(windows)]
-    pub use windows::FileTypeExt;
+    pub use windows_impl::FileTypeExt;
     #[cfg(windows)]
-    pub(super) use windows::RawFileType;
+    pub(super) use windows_impl::RawFileType;
 }
 pub use backend::FileTypeExt;

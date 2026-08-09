@@ -1,3 +1,5 @@
+mod format;
+
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -23,6 +25,7 @@ use crate::{
     Change, Error, ExactDiff, FileType,
     diff::ExactDiffInner,
     error::Result,
+    format::path::path_ord,
     stat::backend::{FileId, RawTimestamp, ScanContext},
 };
 
@@ -39,17 +42,24 @@ pub(crate) struct RawEntry {
     file_type: FileType,
 }
 
+/// Maximum depth of the directory tree to scan
+const MAX_DEPTH: usize = 4096;
+
 fn scan(
     ctx: &ScanContext,
     dir: &Dir,
     prefix: PathBuf,
+    depth: usize,
     cb: &mut impl WalkDirCallback,
 ) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(Error::TooDeep { limit: MAX_DEPTH });
+    }
     for entry in backend::read_dir_stats(ctx, dir, &prefix)? {
         let RawEntry {
             file_name,
             file_id,
-            modification_time: mtime,
+            modification_time,
             birth_time,
             size,
             file_type,
@@ -60,18 +70,18 @@ fn scan(
             cb(StatEntry {
                 path: path.clone(),
                 file_id,
-                mtime,
+                modification_time,
                 birth_time,
                 size,
                 file_type,
             })?;
             let subdir = dir.open_dir(file_name).map_err(|e| Error::io(&path, e))?;
-            scan(ctx, &subdir, path, cb)?;
+            scan(ctx, &subdir, path, depth + 1, cb)?;
         } else {
             cb(StatEntry {
                 path,
                 file_id,
-                mtime,
+                modification_time,
                 birth_time,
                 size,
                 file_type,
@@ -84,15 +94,16 @@ fn scan(
 fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<(FileId, bool)> {
     let root = Dir::open_ambient_dir(path, ambient_authority()).map_err(|e| Error::io(path, e))?;
     let (root_id, ctx) = backend::read_root(&root, path)?;
-    scan(&ctx, &root, PathBuf::new(), &mut cb)?;
+    scan(&ctx, &root, PathBuf::new(), 0, &mut cb)?;
     Ok((root_id, ctx.has_birth_time()))
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(Eq, PartialEq))]
 pub(crate) struct StatEntry {
     pub path: PathBuf,
     pub file_id: FileId,
-    pub mtime: RawTimestamp,
+    pub modification_time: RawTimestamp,
     pub birth_time: RawTimestamp,
     pub size: u64,
     pub file_type: FileType,
@@ -108,7 +119,8 @@ impl StatEntry {
     ///
     /// If a change doesn't affect the size and is in one tick, it will not be detected.
     fn is_modified(&self, other: &Self) -> bool {
-        self.mtime != other.mtime || (!self.file_type.is_dir() && self.size != other.size)
+        self.modification_time != other.modification_time
+            || (!self.file_type.is_dir() && self.size != other.size)
     }
 
     fn is_same_file(&self, other: &Self, use_birth_time: bool) -> bool {
@@ -118,16 +130,17 @@ impl StatEntry {
     }
 }
 
-// sorted by path
 #[derive(Debug, Clone)]
 struct StatEntries {
+    /// Entries are sorted by path
     entries: Vec<StatEntry>,
     has_birth_time: bool,
 }
 
 impl StatEntries {
     fn new(mut entries: Vec<StatEntry>, has_birth_time: bool) -> Self {
-        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        // We use byte order instead of path order to sort the entries.
+        entries.sort_by(|a, b| path_ord(&a.path, &b.path));
         Self {
             entries,
             has_birth_time,
@@ -177,12 +190,11 @@ impl StatCheckpoint {
         todo!()
     }
 
-    pub fn to_bytes(&self) -> Vec<u8> {
-        todo!()
-    }
-
-    pub fn from_bytes(_bytes: &[u8]) -> Result<Self> {
-        todo!()
+    pub fn iter_files(&self) -> impl Iterator<Item = (&Path, &FileType)> {
+        self.entries
+            .entries
+            .iter()
+            .map(|entry| (entry.path.as_ref(), &entry.file_type))
     }
 }
 
@@ -317,7 +329,7 @@ impl DiffIter {
                 return None;
             };
 
-            match old_entry.path.cmp(&new_entry.path) {
+            match path_ord(&old_entry.path, &new_entry.path) {
                 Ordering::Less => {
                     self.old_unmatched.push((i, None));
                     i += 1;
@@ -494,7 +506,7 @@ mod tests {
                             path: PathBuf::from(path),
                             file_id: FileId::mock(file_id),
                             birth_time: RawTimestamp::mock(birth_time),
-                            mtime: RawTimestamp::mock(0),
+                            modification_time: RawTimestamp::mock(0),
                             size,
                             file_type,
                         })
@@ -608,9 +620,9 @@ mod tests {
         check_mock_diff!([], [], []);
     }
 
+    /// A file id is reused by a file with a differen type
     #[test]
     fn file_id_reuse() {
-        // A file id is reused by a file with a differen type
         let old = StatCheckpoint::mock([("a", 1, 0)]);
         let new = StatCheckpoint::mock_full([("a", 1, 100, 0, FileType::dir())], true);
         check_diff!(
@@ -624,10 +636,10 @@ mod tests {
         );
     }
 
+    /// A file id is reused by a file with the same content.
+    /// Without birth time, it is indistinguishable from a rename.
     #[test]
     fn birth_time_blocks_file_id_reuse() {
-        // A file id is reused by a file with the same content.
-        // Without birth time, it is indistinguishable from a rename.
         check_mock_birth_diff!(
             [("a", 1, 100)],
             [("b", 1, 200)],

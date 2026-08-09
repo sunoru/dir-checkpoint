@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use crate::{Diff, error::Result};
+use crate::{
+    Diff,
+    error::{DecodeError, Result},
+};
 
 #[derive(Debug, Clone)]
 pub struct Checkpoint {}
@@ -18,7 +21,7 @@ impl Checkpoint {
         todo!()
     }
 
-    pub fn from_bytes(_bytes: &[u8]) -> Self {
+    pub fn from_bytes(_bytes: &[u8]) -> std::result::Result<Self, DecodeError> {
         todo!()
     }
 }
