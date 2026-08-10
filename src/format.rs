@@ -105,7 +105,9 @@ pub(crate) trait EncodableCheckpoint: Sized {
 fn unsupported_encoding_io(encoding_kind: EncodingKind) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        DecodeError::UnsupportedEncoding { kind: encoding_kind },
+        DecodeError::UnsupportedEncoding {
+            kind: encoding_kind,
+        },
     )
 }
 
