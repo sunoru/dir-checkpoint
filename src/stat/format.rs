@@ -1,5 +1,5 @@
 use std::{
-    io::{BufReader, BufWriter, Read, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
     sync::Arc,
 };
 
@@ -9,7 +9,7 @@ use crate::{
     format::{
         EncodableCheckpoint,
         cursor::{Reader, Writer},
-        header::{Compression, Encoding},
+        header::Encoding,
     },
     stat::{
         StatEntries, StatEntry,
@@ -23,9 +23,9 @@ impl StatCheckpoint {
         self.to_bytes_with(Encoding::default())
     }
 
-    pub fn to_bytes_with(&self, compression: impl Into<Compression>) -> Vec<u8> {
+    pub fn to_bytes_with(&self, encoding: Encoding) -> Vec<u8> {
         let mut writer = Writer::new(Vec::new());
-        self.encode(&mut writer, compression)
+        self.encode(&mut writer, encoding)
             .expect("writing to Vec should be safe");
         writer.into_inner()
     }
@@ -34,30 +34,22 @@ impl StatCheckpoint {
         self.write_to_with(writer, Encoding::default())
     }
 
-    pub fn write_to_with(
-        &self,
-        writer: impl Write,
-        compression: impl Into<Compression>,
-    ) -> std::io::Result<()> {
+    pub fn write_to_with(&self, writer: impl Write, encoding: Encoding) -> std::io::Result<()> {
         let buffered_writer = BufWriter::new(writer);
         let mut writer = Writer::new(buffered_writer);
-        self.encode(&mut writer, compression)?;
+        self.encode(&mut writer, encoding)?;
         writer.flush()
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
-        let result = Self::decode(&mut reader)?;
-        reader.finish()?;
-        Ok(result)
+        Self::decode(&mut reader)
     }
 
     pub fn from_reader(reader: impl Read) -> Result<Self, DecodeError> {
         let buffered_reader = BufReader::new(reader);
         let mut reader = Reader::new(buffered_reader);
-        let result = Self::decode(&mut reader)?;
-        reader.finish()?;
-        Ok(result)
+        Self::decode(&mut reader)
     }
 }
 
@@ -86,7 +78,7 @@ impl EncodableCheckpoint for StatCheckpoint {
         Ok(())
     }
 
-    fn decode_payload_v0(reader: &mut Reader<impl Read>) -> Result<Self, DecodeError> {
+    fn decode_payload_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
         let root_id: FileId = reader.decode_v0()?;
         let has_birth_time: bool = reader.take()?;
         let entry_count: u32 = reader.take()?;
@@ -382,6 +374,117 @@ mod tests {
         ));
         // `shared + suffix_len` overflows u16
         assert!(decode(forge(1, &path_record(60000, 10000, b"x"))).is_err());
+    }
+
+    // --- Zstd ---
+
+    #[cfg(feature = "zstd")]
+    mod zstd {
+        use super::*;
+
+        fn zstd_bytes(paths: &[&str]) -> Vec<u8> {
+            mock_paths(paths.to_vec(), true).to_bytes_with(Encoding::zstd(1))
+        }
+
+        #[test]
+        fn round_trip() {
+            let cpt = mock_paths(["a", "dir/b", "dir/c"], true);
+            for encoding in [
+                Encoding::zstd_default(),
+                Encoding::zstd(1),
+                Encoding::zstd(19),
+                // out of range in both directions; clamped rather than rejected
+                Encoding::zstd(-1000),
+                Encoding::zstd(1000),
+            ] {
+                let bytes = cpt.to_bytes_with(encoding);
+                // the header stays readable without decompressing
+                assert_eq!(CheckpointKind::peek(&bytes).unwrap(), CheckpointKind::Stat);
+                assert_eq!(bytes[9], 1, "encoding byte should say zstd");
+
+                let decoded = StatCheckpoint::from_bytes(&bytes).unwrap();
+                assert_eq!(decoded.entries.entries, cpt.entries.entries);
+                assert_eq!(decoded.root_id, cpt.root_id);
+            }
+        }
+
+        #[test]
+        fn write_to_matches_to_bytes() {
+            let cpt = mock_paths(["a", "dir/b"], true);
+            let encoding = Encoding::zstd(3);
+            let mut buf = Vec::new();
+            cpt.write_to_with(&mut buf, encoding).unwrap();
+            assert_eq!(buf, cpt.to_bytes_with(encoding));
+
+            let decoded = StatCheckpoint::from_reader(buf.as_slice()).unwrap();
+            assert_eq!(decoded.entries.entries, cpt.entries.entries);
+        }
+
+        #[test]
+        fn shrinks_repetitive_payloads() {
+            let paths: Vec<String> = (0..500).map(|i| format!("dir/file_{i}")).collect();
+            let cpt = mock_paths(paths, true);
+            assert!(cpt.to_bytes_with(Encoding::zstd(1)).len() < cpt.to_bytes().len() / 2);
+        }
+
+        #[test]
+        fn trailing_data() {
+            let mut bytes = zstd_bytes(&["a"]);
+            bytes.push(0);
+            assert!(matches!(
+                StatCheckpoint::from_bytes(&bytes),
+                Err(DecodeError::TrailingData)
+            ));
+
+            let mut bytes = zstd_bytes(&["a"]);
+            bytes.extend_from_slice(&zstd_bytes(&["a"]));
+            assert!(matches!(
+                StatCheckpoint::from_bytes(&bytes),
+                Err(DecodeError::TrailingData)
+            ));
+        }
+
+        #[test]
+        fn trailing_data_inside_the_frame() {
+            let cpt = mock_paths(["a"], true);
+            let mut payload = Vec::new();
+            {
+                let mut writer = Writer::new(&mut payload);
+                cpt.encode_payload(&mut writer).unwrap();
+            }
+            payload.push(0);
+
+            let mut bytes = cpt.to_bytes_with(Encoding::zstd(1));
+            bytes.truncate(10);
+            bytes.extend_from_slice(&::zstd::encode_all(payload.as_slice(), 1).unwrap());
+            assert!(matches!(
+                StatCheckpoint::from_bytes(&bytes),
+                Err(DecodeError::TrailingData)
+            ));
+        }
+
+        #[test]
+        fn truncated_input() {
+            let bytes = zstd_bytes(&["dir", "dir/a", "dir/b"]);
+            for n in 0..bytes.len() {
+                assert!(
+                    StatCheckpoint::from_bytes(&bytes[..n]).is_err(),
+                    "accepted a {n}-byte prefix"
+                );
+            }
+        }
+
+        #[test]
+        fn bit_flips_never_panic() {
+            let bytes = zstd_bytes(&["dir", "dir/a", "dir/b"]);
+            for i in 0..bytes.len() {
+                for bit in 0..8 {
+                    let mut flipped = bytes.clone();
+                    flipped[i] ^= 1 << bit;
+                    let _ = StatCheckpoint::from_bytes(&flipped);
+                }
+            }
+        }
     }
 
     #[test]

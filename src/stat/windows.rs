@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     fmt::Debug,
     hash::Hash,
-    io::{Read, Write},
+    io::{BufRead, Write},
     mem::MaybeUninit,
     os::windows::{ffi::OsStringExt, io::AsRawHandle},
     path::Path,
@@ -66,7 +66,7 @@ impl Encodable for FileId {
 }
 
 impl DecodableV0 for FileId {
-    fn decode_v0(reader: &mut Reader<impl Read>) -> std::result::Result<Self, DecodeError> {
+    fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
         let volume_serial_number = reader.take()?;
         let file_id = reader.take()?;
         Ok(Self {
@@ -100,7 +100,7 @@ impl Encodable for RawTimestamp {
 }
 
 impl DecodableV0 for RawTimestamp {
-    fn decode_v0(reader: &mut Reader<impl Read>) -> std::result::Result<Self, DecodeError> {
+    fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
         Ok(Self(reader.take()?))
     }
 }

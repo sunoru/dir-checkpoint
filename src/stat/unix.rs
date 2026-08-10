@@ -1,6 +1,6 @@
 use std::{
     ffi::OsString,
-    io::{Read, Write},
+    io::{BufRead, Write},
     os::fd::{AsFd, BorrowedFd},
     path::Path,
 };
@@ -46,7 +46,7 @@ impl Encodable for FileId {
 }
 
 impl DecodableV0 for FileId {
-    fn decode_v0(reader: &mut Reader<impl Read>) -> std::result::Result<Self, DecodeError> {
+    fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
         let dev = reader.take()?;
         let ino = reader.take()?;
         Ok(Self { dev, ino })
@@ -86,7 +86,7 @@ impl Encodable for RawTimestamp {
 }
 
 impl DecodableV0 for RawTimestamp {
-    fn decode_v0(reader: &mut Reader<impl Read>) -> std::result::Result<Self, DecodeError> {
+    fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
         let seconds = reader.take()?;
         let nanoseconds = reader.take()?;
         Ok(Self {

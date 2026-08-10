@@ -1,7 +1,7 @@
 use std::{
     cmp::Ordering,
     ffi::{OsStr, OsString},
-    io::{Read, Write},
+    io::{BufRead, Write},
     path::{Path, PathBuf},
 };
 
@@ -102,7 +102,7 @@ impl<W: Write> Writer<W> {
     }
 }
 
-impl<R: Read> Reader<R> {
+impl<R: BufRead> Reader<R> {
     pub(crate) fn decode_path_v0(&mut self) -> Result<PathBuf, DecodeError> {
         let shared: u16 = self.take()?;
         let suffix_len: u16 = self.take()?;

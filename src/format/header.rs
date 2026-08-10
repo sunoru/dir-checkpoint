@@ -4,9 +4,9 @@
 //! 6      | 1    | kind
 //! 7      | 1    | format_ver
 //! 8      | 1    | platform
-//! 9      | 1    | encoding
+//! 9      | 1    | encoding_kind
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Write};
 
 use crate::format::{
     DecodeError,
@@ -79,26 +79,25 @@ impl Platform {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Encoding {
-    #[default]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncodingKind {
     Raw,
     Zstd,
 }
 
-impl Encoding {
+impl EncodingKind {
     fn encode(self) -> u8 {
         match self {
-            Encoding::Raw => 0,
+            EncodingKind::Raw => 0,
             // level doesn't need to be encoded
-            Encoding::Zstd => 1,
+            EncodingKind::Zstd => 1,
         }
     }
 
     fn decode(byte: u8) -> Result<Self, DecodeError> {
         match byte {
-            0 => Ok(Encoding::Raw),
-            1 => Ok(Encoding::Zstd),
+            0 => Ok(EncodingKind::Raw),
+            1 => Ok(EncodingKind::Zstd),
             value => Err(DecodeError::UnknownHeaderFlag {
                 name: "encoding",
                 value,
@@ -107,30 +106,37 @@ impl Encoding {
     }
 }
 
-impl From<Encoding> for Compression {
-    fn from(encoding: Encoding) -> Self {
-        let level = match encoding {
-            Encoding::Raw => 0,
-            Encoding::Zstd => Compression::ZSTD_DEFAULT_LEVEL,
-        };
-        Compression { encoding, level }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Encoding {
+    pub(crate) kind: EncodingKind,
+    pub(crate) compression_level: i32,
+}
+
+impl Encoding {
+    pub fn raw() -> Self {
+        Self {
+            kind: EncodingKind::Raw,
+            compression_level: 0,
+        }
+    }
+
+    #[cfg(feature = "zstd")]
+    pub fn zstd(level: i32) -> Self {
+        Self {
+            kind: EncodingKind::Zstd,
+            compression_level: level,
+        }
+    }
+    #[cfg(feature = "zstd")]
+    pub fn zstd_default() -> Self {
+        const ZSTD_DEFAULT_LEVEL: i32 = 1;
+        Self::zstd(ZSTD_DEFAULT_LEVEL)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Compression {
-    pub(crate) encoding: Encoding,
-    pub(crate) level: u32,
-}
-
-impl Compression {
-    const ZSTD_DEFAULT_LEVEL: u32 = 1;
-
-    pub fn zstd(level: u32) -> Self {
-        Self {
-            encoding: Encoding::Zstd,
-            level,
-        }
+impl Default for Encoding {
+    fn default() -> Self {
+        Self::raw()
     }
 }
 
@@ -139,7 +145,7 @@ pub(crate) struct Header {
     pub(crate) kind: CheckpointKind,
     pub(crate) format_ver: u8,
     pub(crate) platform: Platform,
-    pub(crate) encoding: Encoding,
+    pub(crate) encoding_kind: EncodingKind,
 }
 
 const HEADER_SIZE: usize = 10;
@@ -157,17 +163,17 @@ pub(crate) fn peek_header(bytes: &[u8]) -> Result<Header, DecodeError> {
     // Format version will be checked later by `Checkpoint::from_bytes`.
     let format_ver = bytes[7];
     let platform = Platform::decode(bytes[8])?;
-    let encoding = Encoding::decode(bytes[9])?;
+    let encoding = EncodingKind::decode(bytes[9])?;
 
     Ok(Header {
         kind,
         format_ver,
         platform,
-        encoding,
+        encoding_kind: encoding,
     })
 }
 
-pub(crate) fn read_header(reader: &mut Reader<impl Read>) -> Result<Header, DecodeError> {
+pub(crate) fn read_header(reader: &mut Reader<impl BufRead>) -> Result<Header, DecodeError> {
     let buf: [u8; HEADER_SIZE] = reader.take().map_err(|err| {
         if matches!(err, DecodeError::Corrupted) {
             DecodeError::NotACheckpoint
@@ -184,7 +190,7 @@ pub(crate) fn write_header(writer: &mut Writer<impl Write>, header: Header) -> i
         header.kind.encode(),
         header.format_ver,
         header.platform.encode(),
-        header.encoding.encode(),
+        header.encoding_kind.encode(),
     ])?;
     Ok(())
 }

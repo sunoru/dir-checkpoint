@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{BufRead, Write};
 
 use crate::{
     error::DecodeError,
@@ -48,7 +48,7 @@ mod backend {
         }
 
         impl DecodableV0 for FileType {
-            fn decode_v0(reader: &mut Reader<impl Read>) -> Result<Self, DecodeError> {
+            fn decode_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
                 Ok(Self {
                     raw: RawFileType(reader.take()?),
                 })
@@ -154,7 +154,7 @@ mod backend {
         }
 
         impl DecodableV0 for FileType {
-            fn decode_v0(reader: &mut Reader<impl Read>) -> Result<Self, DecodeError> {
+            fn decode_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
                 Ok(Self {
                     raw: RawFileType {
                         attrs: FILE_FLAGS_AND_ATTRIBUTES(reader.take()?),

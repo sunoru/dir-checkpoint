@@ -21,11 +21,11 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy (host)
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Clippy (windows)
-        run: cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+        run: cargo clippy --all-targets --all-features --target x86_64-pc-windows-gnu -- -D warnings
       - name: Clippy (macos)
-        run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
+        run: cargo clippy --all-targets --all-features --target aarch64-apple-darwin -- -D warnings
 
   test:
     name: Test (${{ matrix.os }}-${{ matrix.arch }})

@@ -1,4 +1,4 @@
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, ErrorKind, Read, Write};
 
 use crate::{
     error::DecodeError,
@@ -6,7 +6,7 @@ use crate::{
 };
 
 #[derive(Debug)]
-pub(crate) struct Reader<R: Read> {
+pub(crate) struct Reader<R: BufRead> {
     inner: R,
     scratch: Vec<u8>,
     pub(super) path_state: PathState,
@@ -18,7 +18,7 @@ pub(crate) struct Writer<W: Write> {
     pub(super) path_state: PathState,
 }
 
-impl<R: Read> Read for Reader<R> {
+impl<R: BufRead> Read for Reader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.inner.read(buf)
     }
@@ -33,7 +33,7 @@ impl<W: Write> Write for Writer<W> {
     }
 }
 
-impl<R: Read> Reader<R> {
+impl<R: BufRead> Reader<R> {
     pub(crate) fn new(inner: R) -> Self {
         Self {
             inner,
@@ -70,6 +70,11 @@ impl<R: Read> Reader<R> {
             result.push(self.take()?);
         }
         Ok(result)
+    }
+
+    #[cfg(feature = "zstd")]
+    pub(crate) fn inner_mut(&mut self) -> &mut R {
+        &mut self.inner
     }
 
     pub(crate) fn decode_v0<T: DecodableV0>(&mut self) -> Result<T, DecodeError> {

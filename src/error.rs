@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::format::header::{CheckpointKind, Platform};
+use crate::format::header::{CheckpointKind, EncodingKind, Platform};
 
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
@@ -74,6 +74,9 @@ pub enum DecodeError {
 
     #[error("unsupported checkpoint version (max supported: {max_supported}, decoded: {decoded})")]
     UnsupportedVersion { max_supported: u8, decoded: u8 },
+
+    #[error("the {kind:?} encoding is not supported by this build")]
+    UnsupportedEncoding { kind: EncodingKind },
 
     #[error("corrupted")]
     Corrupted,

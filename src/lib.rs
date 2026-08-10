@@ -10,7 +10,7 @@ pub use checkpoint::Checkpoint;
 pub use diff::{Change, ChangeKind, Diff, ExactDiff};
 pub use error::{Error, Result};
 pub use file_type::{FileType, FileTypeExt};
-pub use format::{CheckpointKind, Compression, Encoding};
+pub use format::{CheckpointKind, Encoding};
 pub use stat::StatCheckpoint;
 pub use watcher::Watcher;
 
