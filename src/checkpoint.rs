@@ -1,20 +1,18 @@
-use std::path::Path;
-
 use crate::{
-    Diff,
+    Diff, backend,
     error::{DecodeError, Result},
 };
 
 #[derive(Debug, Clone)]
-pub struct Checkpoint {}
+pub struct Checkpoint {
+    pub(crate) inner: backend::CheckpointInner,
+}
 
 impl Checkpoint {
-    pub fn capture(_path: impl AsRef<Path>) -> Result<Self> {
-        todo!()
-    }
+    // `capture` is implemented in the backend modules.
 
-    pub fn diff(&self, _since: &Self) -> Result<Diff> {
-        todo!()
+    pub fn diff(&self, since: &Self) -> Result<Diff> {
+        self.inner.diff(&since.inner)
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {

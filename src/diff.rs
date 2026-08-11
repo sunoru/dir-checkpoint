@@ -78,8 +78,13 @@ impl Iterator for ExactDiff {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnknownReason {
+    // SSTODO:
+}
+
 #[derive(Debug)]
 pub enum Diff {
     Exact(Box<ExactDiff>),
-    Unknown,
+    Unknown { reason: UnknownReason },
 }

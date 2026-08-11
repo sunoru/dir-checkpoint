@@ -10,6 +10,9 @@ pub enum Error {
     )]
     RootMismatch,
 
+    #[error("Checkpoint is not supported on the current platform.")]
+    PlatformNotSupported(Platform),
+
     #[error("too many nested directories. limit: {limit}")]
     TooDeep { limit: usize },
 
@@ -35,16 +38,16 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
-    pub fn io(path: impl AsRef<Path>, source: std::io::Error) -> Error {
-        Error::Io {
+    pub(crate) fn io(path: impl AsRef<Path>, source: std::io::Error) -> Self {
+        Self::Io {
             path: path.as_ref().to_path_buf(),
             source,
         }
     }
 
     #[cfg(windows)]
-    pub fn windows_io(path: impl AsRef<Path>, source: windows::core::Error) -> Error {
-        Error::WindowsIo {
+    pub(crate) fn windows_io(path: impl AsRef<Path>, source: windows::core::Error) -> Self {
+        Self::WindowsIo {
             path: path.as_ref().to_path_buf(),
             source,
         }

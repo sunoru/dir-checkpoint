@@ -1,3 +1,4 @@
+mod backend;
 mod checkpoint;
 mod diff;
 mod error;
