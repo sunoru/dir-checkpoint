@@ -138,6 +138,30 @@ fn open_volume_for_path(path: &Path, may_create_journal: bool) -> windows::core:
     }
 }
 
+impl Encodable for CheckpointInner {
+    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        writer.put(self.usn_journal_id)?;
+        writer.put(self.next_usn)
+    }
+}
+
+impl DecodableV0 for CheckpointInner {
+    fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
+        let usn_journal_id = reader.take()?;
+        let next_usn = reader.take()?;
+        Ok(Self {
+            usn_journal_id,
+            next_usn,
+        })
+    }
+}
+
+impl CheckpointInner {
+    pub(crate) fn diff(&self, _since: &Self) -> Result<Diff> {
+        todo!()
+    }
+}
+
 /// Many tests for this module are ignored because they require admin privileges.
 /// They have to be run manually with `cargo test -- --ignored` in an admin session.
 #[cfg(test)]
@@ -164,29 +188,5 @@ mod tests {
         unsafe {
             let _ = CloseHandle(handle);
         }
-    }
-}
-
-impl Encodable for CheckpointInner {
-    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
-        writer.put(self.usn_journal_id)?;
-        writer.put(self.next_usn)
-    }
-}
-
-impl DecodableV0 for CheckpointInner {
-    fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
-        let usn_journal_id = reader.take()?;
-        let next_usn = reader.take()?;
-        Ok(Self {
-            usn_journal_id,
-            next_usn,
-        })
-    }
-}
-
-impl CheckpointInner {
-    pub(crate) fn diff(&self, _since: &Self) -> Result<Diff> {
-        todo!()
     }
 }
