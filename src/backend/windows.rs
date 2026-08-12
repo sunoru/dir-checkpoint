@@ -1,12 +1,16 @@
 use std::{
     io::{BufRead, Write},
-    mem::MaybeUninit,
+    mem::offset_of,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
 };
 
 use windows::{
     Win32::{
-        Foundation::{HANDLE, MAX_PATH},
+        Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_JOURNAL_DELETE_IN_PROGRESS, ERROR_JOURNAL_NOT_ACTIVE,
+            ERROR_NOT_SUPPORTED, HANDLE, MAX_PATH, WIN32_ERROR,
+        },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
             FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeNameForVolumeMountPointW,
@@ -14,10 +18,13 @@ use windows::{
         },
         System::{
             IO::DeviceIoControl,
-            Ioctl::{FSCTL_QUERY_USN_JOURNAL, USN_JOURNAL_DATA_V1},
+            Ioctl::{
+                CREATE_USN_JOURNAL_DATA, FSCTL_CREATE_USN_JOURNAL, FSCTL_QUERY_USN_JOURNAL,
+                USN_JOURNAL_DATA_V1,
+            },
         },
     },
-    core::{HSTRING, PCWSTR},
+    core::{HRESULT, HSTRING, PCWSTR},
 };
 
 use crate::{
@@ -28,6 +35,10 @@ use crate::{
         cursor::{Reader, Writer},
     },
 };
+
+fn raw(owned: &OwnedHandle) -> HANDLE {
+    HANDLE(owned.as_raw_handle())
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct CheckpointInner {
@@ -40,47 +51,116 @@ impl Checkpoint {
     ///
     /// It is achieved by looking up in the USN journal of the corresponding volume.
     ///
-    /// If the USN journal does not exist, it will be automatically created. See
-    /// `Checkpoint::capture_if_journal_exists` if you want to avoid such behavior.
+    /// If the USN journal does not exist, it will be automatically created. This is a persistent
+    /// operation on the volume and may affect other software that interacts with it.
+    /// See `Checkpoint::capture_if_journal_exists` if you want to avoid such behavior.
     ///
-    /// # Safety
+    /// # Errors
     /// This function requires admin privileges because it needs to open the volume to access the
     /// USN journal.
     pub fn capture(path: impl AsRef<Path>) -> Result<Self> {
-        capture_checkpoint(path.as_ref(), true).map_err(|err| Error::windows_io(path, err))
+        capture_checkpoint(path.as_ref(), true)
     }
 
     /// Captures a checkpoint of the directory at `path` only if the USN journal exists.
     ///
-    /// # Safety
+    /// # Errors
     /// This function requires admin privileges because it needs to open the volume to access the
     /// USN journal.
     pub fn capture_if_journal_exists(path: impl AsRef<Path>) -> Result<Self> {
-        capture_checkpoint(path.as_ref(), false).map_err(|err| Error::windows_io(path, err))
+        capture_checkpoint(path.as_ref(), false)
     }
 }
 
-fn capture_checkpoint(path: &Path, may_create_journal: bool) -> windows::core::Result<Checkpoint> {
-    let volume_handle = open_volume_for_path(path, may_create_journal)?;
+fn is_win32_error(err: &windows::core::Error, code: WIN32_ERROR) -> bool {
+    err.code() == HRESULT::from_win32(code.0)
+}
+
+/// Returns the journal data and bytes returned.
+fn query_journal(volume_handle: &OwnedHandle) -> windows::core::Result<(USN_JOURNAL_DATA_V1, u32)> {
     // We only need V1 because the additional information in V2 (byte range track, etc.) is not
     // useful for our purpose.
-    let mut journal_data: MaybeUninit<USN_JOURNAL_DATA_V1> = MaybeUninit::uninit();
+    let mut journal_data = USN_JOURNAL_DATA_V1::default();
     let mut bytes_returned = 0;
     // SAFETY: The call to `DeviceIoControl` is safe because all pointers are either valid or null.
     unsafe {
         DeviceIoControl(
-            volume_handle,
+            raw(volume_handle),
             FSCTL_QUERY_USN_JOURNAL,
             None,
             0,
-            Some(journal_data.as_mut_ptr() as *mut _),
+            Some(&mut journal_data as *mut _ as *mut _),
             size_of::<USN_JOURNAL_DATA_V1>() as u32,
             Some(&mut bytes_returned),
             None,
         )?;
     }
-    // SAFETY: the journal data has been filled.
-    let journal_data = unsafe { journal_data.assume_init() };
+    Ok((journal_data, bytes_returned))
+}
+
+fn capture_checkpoint(path: &Path, may_create_journal: bool) -> Result<Checkpoint> {
+    let map_err = |err: windows::core::Error| Error::windows_io(path, err);
+
+    let volume_handle = open_volume_for_path(path, may_create_journal).map_err(map_err)?;
+    let (journal_data, bytes_returned) = match query_journal(&volume_handle) {
+        Ok(ret) => ret,
+        Err(e) if is_win32_error(&e, ERROR_JOURNAL_DELETE_IN_PROGRESS) => {
+            // Journal is being deleted. User should try again later.
+            return Err(Error::JournalNotAvailable);
+        }
+        Err(e) if is_win32_error(&e, ERROR_JOURNAL_NOT_ACTIVE) => {
+            // USN journal is supported but not available.
+            if may_create_journal {
+                // 32 MiB / 8 MiB matches what Windows itself provisions and is a multiple of the cluster size.
+                // This bounds how far back a checkpoint can be diffed before its records are trimmed.
+                const JOURNAL_MAX_SIZE: u64 = 32 * 1024 * 1024;
+                const JOURNAL_ALLOCATION_DELTA: u64 = 8 * 1024 * 1024;
+
+                // NOTE: only reached when the journal does not exist. FSCTL_CREATE_USN_JOURNAL *modifies* an
+                // existing journal, so calling this unconditionally would shrink other software's journal.
+                let create_journal_data = CREATE_USN_JOURNAL_DATA {
+                    MaximumSize: JOURNAL_MAX_SIZE,
+                    AllocationDelta: JOURNAL_ALLOCATION_DELTA,
+                };
+
+                let mut bytes_returned = 0;
+                // SAFETY: the input data is correctly constructed.
+                unsafe {
+                    DeviceIoControl(
+                        raw(&volume_handle),
+                        FSCTL_CREATE_USN_JOURNAL,
+                        Some(&create_journal_data as *const _ as *const _),
+                        size_of::<CREATE_USN_JOURNAL_DATA>() as u32,
+                        None,
+                        0,
+                        Some(&mut bytes_returned),
+                        None,
+                    )
+                    .map_err(map_err)?;
+                }
+                query_journal(&volume_handle).map_err(map_err)?
+            } else {
+                return Err(Error::JournalNotAvailable);
+            }
+        }
+        Err(e)
+            if is_win32_error(&e, ERROR_INVALID_FUNCTION)
+                || is_win32_error(&e, ERROR_NOT_SUPPORTED) =>
+        {
+            // The file system does not support USN journal.
+            return Err(Error::UnsupportedFileSystem);
+        }
+        Err(e) => {
+            return Err(map_err(e));
+        }
+    };
+    let v1_valid = bytes_returned as usize
+        >= offset_of!(USN_JOURNAL_DATA_V1, MaxSupportedMajorVersion) + size_of::<u16>();
+    if !(v1_valid && journal_data.MaxSupportedMajorVersion >= 3) {
+        // The file system does not support FILE_ID_128 which is required for our purpose.
+        return Err(Error::UnsupportedFileSystem);
+    }
+
     let inner = CheckpointInner {
         usn_journal_id: journal_data.UsnJournalID,
         next_usn: journal_data.NextUsn,
@@ -90,9 +170,12 @@ fn capture_checkpoint(path: &Path, may_create_journal: bool) -> windows::core::R
 
 /// Open the volume that contains `path`, optionally with write access if we may create a journal.
 ///
-/// # Safety
+/// # Errors
 /// It must be used with admin privileges.
-fn open_volume_for_path(path: &Path, may_create_journal: bool) -> windows::core::Result<HANDLE> {
+fn open_volume_for_path(
+    path: &Path,
+    may_create_journal: bool,
+) -> windows::core::Result<OwnedHandle> {
     let path = HSTRING::from(path.as_os_str());
 
     let mut mount_point = [0u16; MAX_PATH as usize + 1];
@@ -125,7 +208,7 @@ fn open_volume_for_path(path: &Path, may_create_journal: bool) -> windows::core:
         FILE_GENERIC_READ
     };
     // SAFETY: the volume path should be valid as long as the previous API calls succeeded.
-    unsafe {
+    let handle = unsafe {
         CreateFileW(
             PCWSTR(volume_path.as_ptr()),
             access.0,
@@ -134,8 +217,10 @@ fn open_volume_for_path(path: &Path, may_create_journal: bool) -> windows::core:
             OPEN_EXISTING,
             FILE_FLAGS_AND_ATTRIBUTES(0),
             None,
-        )
-    }
+        )?
+    };
+    // SAFETY: the handle should be valid with a successful `CreateFileW` call.
+    unsafe { Ok(OwnedHandle::from_raw_handle(handle.0)) }
 }
 
 impl Encodable for CheckpointInner {
@@ -157,7 +242,7 @@ impl DecodableV0 for CheckpointInner {
 }
 
 impl CheckpointInner {
-    pub(crate) fn diff(&self, _since: &Self) -> Result<Diff> {
+    pub(crate) fn diff(&self, since: &Self) -> Result<Diff> {
         todo!()
     }
 }
@@ -166,8 +251,6 @@ impl CheckpointInner {
 /// They have to be run manually with `cargo test -- --ignored` in an admin session.
 #[cfg(test)]
 mod tests {
-    use windows::Win32::Foundation::CloseHandle;
-
     use super::*;
 
     #[test]
@@ -183,10 +266,6 @@ mod tests {
     fn open_real_volume_handle() {
         let dir = env!("CARGO_MANIFEST_DIR");
         let handle = open_volume_for_path(Path::new(dir), true).unwrap();
-        assert!(!handle.is_invalid());
-        // SAFETY: close a handle that was just opened and is valid.
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
+        assert!(!handle.as_raw_handle().is_null());
     }
 }

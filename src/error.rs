@@ -10,8 +10,14 @@ pub enum Error {
     )]
     RootMismatch,
 
-    #[error("Checkpoint is not supported on the current platform.")]
-    PlatformNotSupported(Platform),
+    #[error("checkpoint is not supported on the current platform.")]
+    UnsupportedPlatform(Platform),
+
+    #[error("checkpoint is not supported on the current file system.")]
+    UnsupportedFileSystem,
+
+    #[error("the USN journal is not available")]
+    JournalNotAvailable,
 
     #[error("too many nested directories. limit: {limit}")]
     TooDeep { limit: usize },
