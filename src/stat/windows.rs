@@ -2,9 +2,6 @@ use core::slice;
 use std::{
     ffi::OsString,
     fmt::Debug,
-    hash::Hash,
-    io::{BufRead, Write},
-    mem::MaybeUninit,
     os::windows::{ffi::OsStringExt, io::AsRawHandle},
     path::Path,
 };
@@ -14,9 +11,8 @@ use windows::{
     Win32::{
         Foundation::{ERROR_NO_MORE_FILES, HANDLE},
         Storage::FileSystem::{
-            FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_128, FILE_ID_EXTD_DIR_INFO, FILE_ID_INFO,
-            FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo, FileIdInfo,
-            GetFileInformationByHandleEx,
+            FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_EXTD_DIR_INFO, FileIdExtdDirectoryInfo,
+            FileIdExtdDirectoryRestartInfo, GetFileInformationByHandleEx,
         },
     },
     core::HRESULT,
@@ -24,86 +20,10 @@ use windows::{
 
 use crate::{
     Error, FileType,
-    error::{DecodeError, Result},
-    format::{
-        DecodableV0, Encodable,
-        cursor::{Reader, Writer},
-    },
+    backend::{FileId, RawTimestamp},
+    error::Result,
     stat::RawEntry,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct FileId {
-    volume_serial_number: u64,
-    file_id: FILE_ID_128,
-}
-
-#[cfg(test)]
-impl FileId {
-    pub(crate) fn mock(n: u64) -> Self {
-        Self {
-            volume_serial_number: 0,
-            file_id: FILE_ID_128 {
-                Identifier: (n as u128).to_ne_bytes(),
-            },
-        }
-    }
-}
-
-impl Eq for FileId {}
-impl Hash for FileId {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.volume_serial_number.hash(state);
-        self.file_id.Identifier.hash(state);
-    }
-}
-
-impl Encodable for FileId {
-    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
-        writer.put(self.volume_serial_number)?;
-        writer.put(self.file_id.Identifier)
-    }
-}
-
-impl DecodableV0 for FileId {
-    fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
-        let volume_serial_number = reader.take()?;
-        let file_id = reader.take()?;
-        Ok(Self {
-            volume_serial_number,
-            file_id: FILE_ID_128 {
-                Identifier: file_id,
-            },
-        })
-    }
-}
-
-/// Timestamp used for both mtime and btime
-///
-/// `i64` is the number of 100ns intervals since 1601-01-01
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct RawTimestamp(i64);
-
-impl RawTimestamp {
-    pub(crate) const UNKNOWN: Self = Self(0);
-
-    #[cfg(test)]
-    pub(crate) fn mock(t: i64) -> Self {
-        Self(t)
-    }
-}
-
-impl Encodable for RawTimestamp {
-    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
-        writer.put(self.0)
-    }
-}
-
-impl DecodableV0 for RawTimestamp {
-    fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
-        Ok(Self(reader.take()?))
-    }
-}
 
 #[derive(Debug, Clone)]
 pub(crate) struct ScanContext {
@@ -271,25 +191,6 @@ impl ReadDirStats<'_> {
     }
 }
 
-fn read_file_id(dir: &Dir, path: &Path) -> Result<FileId> {
-    let handle = HANDLE(dir.as_raw_handle());
-    let mut info = MaybeUninit::<FILE_ID_INFO>::uninit();
-    // SAFETY: the invocation should be valid as long as the handle is alive and buffer has the right size
-    unsafe {
-        GetFileInformationByHandleEx(
-            handle,
-            FileIdInfo,
-            info.as_mut_ptr().cast(),
-            size_of::<FILE_ID_INFO>() as u32,
-        )
-        .map_err(|e| Error::windows_io(path, e))?;
-        Ok(FileId {
-            volume_serial_number: info.assume_init().VolumeSerialNumber,
-            file_id: info.assume_init().FileId,
-        })
-    }
-}
-
 pub(super) fn read_dir_stats<'a>(
     ctx: &'a ScanContext,
     dir: &'a Dir,
@@ -305,7 +206,8 @@ pub(super) fn read_dir_stats<'a>(
 }
 
 pub(super) fn read_root(dir: &Dir, path: &Path) -> Result<(FileId, ScanContext)> {
-    let root_id = read_file_id(dir, path)?;
+    let root_id =
+        FileId::read_dir_handle(HANDLE(dir.as_raw_handle())).map_err(|e| Error::windows_io(path, e))?;
     Ok((
         root_id,
         ScanContext {

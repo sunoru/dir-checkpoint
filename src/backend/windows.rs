@@ -1,7 +1,11 @@
+mod types;
+pub use types::FileTypeExt;
+pub(crate) use types::{FileId, RawFileType, RawTimestamp};
+
 use std::{
     io::{BufRead, Write},
     mem::offset_of,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::OwnedHandle,
     path::Path,
 };
 
@@ -9,7 +13,7 @@ use windows::{
     Win32::{
         Foundation::{
             ERROR_INVALID_FUNCTION, ERROR_JOURNAL_DELETE_IN_PROGRESS, ERROR_JOURNAL_NOT_ACTIVE,
-            ERROR_NOT_SUPPORTED, HANDLE, MAX_PATH, WIN32_ERROR,
+            ERROR_NOT_SUPPORTED, MAX_PATH, WIN32_ERROR,
         },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
@@ -29,6 +33,7 @@ use windows::{
 
 use crate::{
     Checkpoint, Diff, Error, Result,
+    backend::windows::types::OwnedHandleExt,
     error::DecodeError,
     format::{
         DecodableV0, Encodable,
@@ -36,14 +41,12 @@ use crate::{
     },
 };
 
-fn raw(owned: &OwnedHandle) -> HANDLE {
-    HANDLE(owned.as_raw_handle())
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct CheckpointInner {
     usn_journal_id: u64,
     next_usn: i64,
+    volume_path: VolumePath,
+    root_id: FileId,
 }
 
 impl Checkpoint {
@@ -85,7 +88,7 @@ fn query_journal(volume_handle: &OwnedHandle) -> windows::core::Result<(USN_JOUR
     // SAFETY: The call to `DeviceIoControl` is safe because all pointers are either valid or null.
     unsafe {
         DeviceIoControl(
-            raw(volume_handle),
+            volume_handle.raw(),
             FSCTL_QUERY_USN_JOURNAL,
             None,
             0,
@@ -101,7 +104,8 @@ fn query_journal(volume_handle: &OwnedHandle) -> windows::core::Result<(USN_JOUR
 fn capture_checkpoint(path: &Path, may_create_journal: bool) -> Result<Checkpoint> {
     let map_err = |err: windows::core::Error| Error::windows_io(path, err);
 
-    let volume_handle = open_volume_for_path(path, may_create_journal).map_err(map_err)?;
+    let volume_path = get_volume(path).map_err(map_err)?;
+    let volume_handle = open_volume(&volume_path, may_create_journal).map_err(map_err)?;
     let (journal_data, bytes_returned) = match query_journal(&volume_handle) {
         Ok(ret) => ret,
         Err(e) if is_win32_error(&e, ERROR_JOURNAL_DELETE_IN_PROGRESS) => {
@@ -127,7 +131,7 @@ fn capture_checkpoint(path: &Path, may_create_journal: bool) -> Result<Checkpoin
                 // SAFETY: the input data is correctly constructed.
                 unsafe {
                     DeviceIoControl(
-                        raw(&volume_handle),
+                        volume_handle.raw(),
                         FSCTL_CREATE_USN_JOURNAL,
                         Some(&create_journal_data as *const _ as *const _),
                         size_of::<CREATE_USN_JOURNAL_DATA>() as u32,
@@ -164,18 +168,37 @@ fn capture_checkpoint(path: &Path, may_create_journal: bool) -> Result<Checkpoin
     let inner = CheckpointInner {
         usn_journal_id: journal_data.UsnJournalID,
         next_usn: journal_data.NextUsn,
+        volume_path,
+        root_id: FileId::read_dir(path).map_err(map_err)?,
     };
     Ok(Checkpoint { inner })
 }
 
-/// Open the volume that contains `path`, optionally with write access if we may create a journal.
+/// The volume name for a mount point.
 ///
-/// # Errors
-/// It must be used with admin privileges.
-fn open_volume_for_path(
-    path: &Path,
-    may_create_journal: bool,
-) -> windows::core::Result<OwnedHandle> {
+/// Format: `\\?\Volume{GUID}`
+#[derive(Debug, Clone)]
+struct VolumePath(Vec<u16>);
+
+impl Encodable for VolumePath {
+    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        // The length should be a constant, but it doesn't hurt to save it (and u8 should be
+        // enough).
+        writer.put(self.0.len() as u8)?;
+        writer.put_slice(self.0.as_slice())
+    }
+}
+
+impl DecodableV0 for VolumePath {
+    fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
+        let len: u8 = reader.take()?;
+        let v = reader.take_vec(len as usize)?;
+        Ok(Self(v))
+    }
+}
+
+/// Returns the path to the volume that contains `path`.
+fn get_volume(path: &Path) -> windows::core::Result<VolumePath> {
     let path = HSTRING::from(path.as_os_str());
 
     let mut mount_point = [0u16; MAX_PATH as usize + 1];
@@ -201,6 +224,17 @@ fn open_volume_for_path(
     // Don't forget the null terminator.
     volume_path.push(0);
 
+    Ok(VolumePath(volume_path))
+}
+
+/// Open the volume, optionally with write access if we may create a journal.
+///
+/// # Errors
+/// It must be used with admin privileges.
+fn open_volume(
+    volume_path: &VolumePath,
+    may_create_journal: bool,
+) -> windows::core::Result<OwnedHandle> {
     let access = if may_create_journal {
         // We need write access if we want to create USN journal
         FILE_GENERIC_READ | FILE_GENERIC_WRITE
@@ -210,7 +244,7 @@ fn open_volume_for_path(
     // SAFETY: the volume path should be valid as long as the previous API calls succeeded.
     let handle = unsafe {
         CreateFileW(
-            PCWSTR(volume_path.as_ptr()),
+            PCWSTR(volume_path.0.as_ptr()),
             access.0,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             None,
@@ -219,14 +253,15 @@ fn open_volume_for_path(
             None,
         )?
     };
-    // SAFETY: the handle should be valid with a successful `CreateFileW` call.
-    unsafe { Ok(OwnedHandle::from_raw_handle(handle.0)) }
+    Ok(OwnedHandle::from_handle(handle))
 }
 
 impl Encodable for CheckpointInner {
     fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
         writer.put(self.usn_journal_id)?;
-        writer.put(self.next_usn)
+        writer.put(self.next_usn)?;
+        writer.encode(&self.volume_path)?;
+        writer.encode(self.root_id)
     }
 }
 
@@ -234,15 +269,19 @@ impl DecodableV0 for CheckpointInner {
     fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
         let usn_journal_id = reader.take()?;
         let next_usn = reader.take()?;
+        let volume_path = reader.decode_v0()?;
+        let root_id = reader.decode_v0()?;
         Ok(Self {
             usn_journal_id,
             next_usn,
+            volume_path,
+            root_id,
         })
     }
 }
 
 impl CheckpointInner {
-    pub(crate) fn diff(&self, since: &Self) -> Result<Diff> {
+    pub(crate) fn diff(&self, _since: &Self) -> Result<Diff> {
         todo!()
     }
 }
@@ -252,6 +291,8 @@ impl CheckpointInner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::os::windows::io::AsRawHandle;
 
     #[test]
     #[ignore = "requires admin privileges"]
@@ -265,7 +306,8 @@ mod tests {
     #[ignore = "requires admin privileges"]
     fn open_real_volume_handle() {
         let dir = env!("CARGO_MANIFEST_DIR");
-        let handle = open_volume_for_path(Path::new(dir), true).unwrap();
+        let volume_path = get_volume(Path::new(dir)).unwrap();
+        let handle = open_volume(&volume_path, true).unwrap();
         assert!(!handle.as_raw_handle().is_null());
     }
 }

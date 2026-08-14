@@ -17,7 +17,7 @@ impl Checkpoint {
     /// Use [`Watcher::checkpoint`] instead.
     pub fn capture(path: impl AsRef<Path>) -> Result<Self> {
         let _ = path;
-        Err(Error::PlatformNotSupported(
+        Err(Error::UnsupportedPlatform(
             crate::format::header::Platform::CURRENT,
         ))
     }

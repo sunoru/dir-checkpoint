@@ -115,6 +115,12 @@ pub(crate) trait Encodable {
     fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()>;
 }
 
+impl<T: Encodable + ?Sized> Encodable for &T {
+    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        (**self).encode(writer)
+    }
+}
+
 pub(crate) trait DecodableV0: Sized {
     fn decode_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError>;
 }

@@ -7,9 +7,9 @@ mod windows;
 
 use smallvec::SmallVec;
 #[cfg(unix)]
-use unix as backend;
+use unix as stat_backend;
 #[cfg(windows)]
-use windows as backend;
+use windows as stat_backend;
 
 use std::{
     cmp::Ordering,
@@ -23,10 +23,11 @@ use cap_std::{ambient_authority, fs::Dir};
 
 use crate::{
     Change, Error, ExactDiff, FileType,
+    backend::{FileId, RawTimestamp},
     diff::ExactDiffInner,
     error::Result,
     format::path::path_ord,
-    stat::backend::{FileId, RawTimestamp, ScanContext},
+    stat::stat_backend::ScanContext,
 };
 
 trait WalkDirCallback: FnMut(StatEntry) -> Result<()> {}
@@ -55,7 +56,7 @@ fn scan(
     if depth > MAX_DEPTH {
         return Err(Error::TooDeep { limit: MAX_DEPTH });
     }
-    for entry in backend::read_dir_stats(ctx, dir, &prefix)? {
+    for entry in stat_backend::read_dir_stats(ctx, dir, &prefix)? {
         let RawEntry {
             file_name,
             file_id,
@@ -93,7 +94,7 @@ fn scan(
 
 fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<(FileId, bool)> {
     let root = Dir::open_ambient_dir(path, ambient_authority()).map_err(|e| Error::io(path, e))?;
-    let (root_id, ctx) = backend::read_root(&root, path)?;
+    let (root_id, ctx) = stat_backend::read_root(&root, path)?;
     scan(&ctx, &root, PathBuf::new(), 0, &mut cb)?;
     Ok((root_id, ctx.has_birth_time()))
 }

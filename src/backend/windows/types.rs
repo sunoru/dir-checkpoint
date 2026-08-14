@@ -1,0 +1,254 @@
+use std::{
+    fmt::Debug,
+    hash::Hash,
+    io::{BufRead, Write},
+    mem::MaybeUninit,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    path::Path,
+};
+
+use cap_std::{ambient_authority, fs::Dir};
+use windows::{
+    Wdk::Storage::FileSystem::{
+        IO_REPARSE_TAG_LX_BLK, IO_REPARSE_TAG_LX_CHR, IO_REPARSE_TAG_LX_FIFO,
+        IO_REPARSE_TAG_LX_SYMLINK,
+    },
+    Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
+            FILE_ID_128, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+        },
+        System::SystemServices::{
+            IO_REPARSE_TAG_AF_UNIX, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+        },
+    },
+};
+
+use crate::{
+    FileType,
+    error::DecodeError,
+    format::{
+        DecodableV0, Encodable,
+        cursor::{Reader, Writer},
+    },
+};
+
+pub(crate) trait OwnedHandleExt {
+    fn raw(&self) -> HANDLE;
+    fn from_handle(handle: HANDLE) -> Self;
+}
+
+impl OwnedHandleExt for OwnedHandle {
+    fn raw(&self) -> HANDLE {
+        HANDLE(self.as_raw_handle())
+    }
+
+    fn from_handle(handle: HANDLE) -> Self {
+        // SAFETY: the caller should pass in a valid handle
+        unsafe { OwnedHandle::from_raw_handle(handle.0) }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FileId {
+    pub(crate) volume_serial_number: u64,
+    pub(crate) file_id: FILE_ID_128,
+}
+
+impl FileId {
+    pub(crate) fn read_dir_handle(handle: HANDLE) -> windows::core::Result<Self> {
+        let mut info = MaybeUninit::<FILE_ID_INFO>::uninit();
+        // SAFETY: the invocation should be valid as long as the handle is alive and buffer has the right size
+        unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileIdInfo,
+                info.as_mut_ptr().cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )?;
+            Ok(Self {
+                volume_serial_number: info.assume_init().VolumeSerialNumber,
+                file_id: info.assume_init().FileId,
+            })
+        }
+    }
+
+    pub(crate) fn read_dir(path: &Path) -> windows::core::Result<Self> {
+        let dir = Dir::open_ambient_dir(path, ambient_authority())?;
+        Self::read_dir_handle(HANDLE(dir.as_raw_handle()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mock(n: u64) -> Self {
+        Self {
+            volume_serial_number: 0,
+            file_id: FILE_ID_128 {
+                Identifier: (n as u128).to_ne_bytes(),
+            },
+        }
+    }
+}
+
+impl Eq for FileId {}
+impl Hash for FileId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.volume_serial_number.hash(state);
+        self.file_id.Identifier.hash(state);
+    }
+}
+
+impl Encodable for FileId {
+    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        writer.put(self.volume_serial_number)?;
+        writer.put(self.file_id.Identifier)
+    }
+}
+
+impl DecodableV0 for FileId {
+    fn decode_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
+        let volume_serial_number = reader.take()?;
+        let file_id = reader.take()?;
+        Ok(Self {
+            volume_serial_number,
+            file_id: FILE_ID_128 {
+                Identifier: file_id,
+            },
+        })
+    }
+}
+
+/// Timestamp used for both mtime and btime
+///
+/// `i64` is the number of 100ns intervals since 1601-01-01
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct RawTimestamp(pub(crate) i64);
+
+impl RawTimestamp {
+    pub(crate) const UNKNOWN: Self = Self(0);
+
+    #[cfg(test)]
+    pub(crate) fn mock(t: i64) -> Self {
+        Self(t)
+    }
+}
+
+impl Encodable for RawTimestamp {
+    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        writer.put(self.0)
+    }
+}
+
+impl DecodableV0 for RawTimestamp {
+    fn decode_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
+        Ok(Self(reader.take()?))
+    }
+}
+
+impl FileType {
+    pub(crate) const fn from_raw(attrs: FILE_FLAGS_AND_ATTRIBUTES, reparse_tag: u32) -> Self {
+        let reparse_tag = if attrs.contains(FILE_ATTRIBUTE_REPARSE_POINT) {
+            reparse_tag
+        } else {
+            0
+        };
+        // Only keep the useful bits
+        let attrs = FILE_FLAGS_AND_ATTRIBUTES(attrs.0 & FILE_ATTRIBUTE_DIRECTORY.0);
+        Self {
+            raw: RawFileType { attrs, reparse_tag },
+        }
+    }
+
+    fn is_directory(&self) -> bool {
+        self.raw.attrs.contains(FILE_ATTRIBUTE_DIRECTORY)
+    }
+
+    pub fn is_dir(&self) -> bool {
+        !self.is_symlink() && self.is_directory()
+    }
+    pub fn is_file(&self) -> bool {
+        !self.is_symlink() && !self.is_directory()
+    }
+
+    fn has_tag(&self, tag: u32) -> bool {
+        self.raw.reparse_tag == tag
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        self.has_tag(IO_REPARSE_TAG_SYMLINK)
+            || self.has_tag(IO_REPARSE_TAG_MOUNT_POINT)
+            || self.has_tag(IO_REPARSE_TAG_LX_SYMLINK as u32)
+    }
+}
+
+impl Encodable for FileType {
+    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        writer.put(self.raw.attrs.0)?;
+        writer.put(self.raw.reparse_tag)
+    }
+}
+
+impl DecodableV0 for FileType {
+    fn decode_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            raw: RawFileType {
+                attrs: FILE_FLAGS_AND_ATTRIBUTES(reader.take()?),
+                reparse_tag: reader.take()?,
+            },
+        })
+    }
+}
+
+pub trait FileTypeExt {
+    fn is_symlink_dir(&self) -> bool;
+    fn is_symlink_file(&self) -> bool;
+    fn is_mount_point(&self) -> bool; // junction
+    fn is_socket(&self) -> bool;
+    // Somehow we have these because of WSL
+    fn is_fifo(&self) -> bool;
+    fn is_char_device(&self) -> bool;
+    fn is_block_device(&self) -> bool;
+}
+
+impl FileTypeExt for FileType {
+    fn is_symlink_dir(&self) -> bool {
+        self.is_symlink() && self.is_directory()
+    }
+
+    fn is_symlink_file(&self) -> bool {
+        self.is_symlink() && !self.is_directory()
+    }
+
+    fn is_mount_point(&self) -> bool {
+        self.has_tag(IO_REPARSE_TAG_MOUNT_POINT)
+    }
+
+    fn is_socket(&self) -> bool {
+        self.has_tag(IO_REPARSE_TAG_AF_UNIX)
+    }
+
+    fn is_fifo(&self) -> bool {
+        self.has_tag(IO_REPARSE_TAG_LX_FIFO as u32)
+    }
+
+    fn is_char_device(&self) -> bool {
+        self.has_tag(IO_REPARSE_TAG_LX_CHR as u32)
+    }
+
+    fn is_block_device(&self) -> bool {
+        self.has_tag(IO_REPARSE_TAG_LX_BLK as u32)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RawFileType {
+    attrs: FILE_FLAGS_AND_ATTRIBUTES,
+    reparse_tag: u32,
+}
+
+impl Hash for RawFileType {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.attrs.0.hash(state);
+        self.reparse_tag.hash(state);
+    }
+}

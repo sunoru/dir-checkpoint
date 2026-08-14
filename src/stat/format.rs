@@ -5,16 +5,14 @@ use std::{
 
 use crate::{
     CheckpointKind, FileType, StatCheckpoint,
+    backend::{FileId, RawTimestamp},
     error::DecodeError,
     format::{
         EncodableCheckpoint,
         cursor::{Reader, Writer},
         header::Encoding,
     },
-    stat::{
-        StatEntries, StatEntry,
-        backend::{FileId, RawTimestamp},
-    },
+    stat::{StatEntries, StatEntry},
 };
 
 /// Public APIs

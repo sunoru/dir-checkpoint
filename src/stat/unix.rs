@@ -1,6 +1,5 @@
 use std::{
     ffi::OsString,
-    io::{BufRead, Write},
     os::fd::{AsFd, BorrowedFd},
     path::Path,
 };
@@ -10,19 +9,10 @@ use rustix::fs::{AtFlags, Stat, fstat, statat};
 
 use crate::{
     Error, FileType,
-    error::{DecodeError, Result},
-    format::{
-        DecodableV0, Encodable,
-        cursor::{Reader, Writer},
-    },
+    backend::{FileId, RawTimestamp},
+    error::Result,
     stat::RawEntry,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct FileId {
-    dev: u64,
-    ino: u64,
-}
 
 impl FileId {
     #[allow(clippy::unnecessary_cast)]
@@ -32,75 +22,11 @@ impl FileId {
             ino: st.st_ino as u64,
         }
     }
-    #[cfg(test)]
-    pub(crate) fn mock(n: u64) -> Self {
-        Self { dev: 0, ino: n }
-    }
-}
-
-impl Encodable for FileId {
-    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
-        writer.put(self.dev)?;
-        writer.put(self.ino)
-    }
-}
-
-impl DecodableV0 for FileId {
-    fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
-        let dev = reader.take()?;
-        let ino = reader.take()?;
-        Ok(Self { dev, ino })
-    }
-}
-
-/// Timestamp used for both mtime and btime
-///
-/// Taken from statx, but exhaustive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct RawTimestamp {
-    seconds: i64,
-    nanoseconds: u32,
-}
-
-impl RawTimestamp {
-    /// Unknown timestamp, used when the platform or the file system doesn't report a birth time.
-    pub(crate) const UNKNOWN: Self = Self {
-        seconds: -1,
-        nanoseconds: 0,
-    };
-
-    #[cfg(test)]
-    pub(crate) fn mock(t: i64) -> Self {
-        Self {
-            seconds: t,
-            nanoseconds: 0,
-        }
-    }
-}
-
-impl Encodable for RawTimestamp {
-    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
-        writer.put(self.seconds)?;
-        writer.put(self.nanoseconds)
-    }
-}
-
-impl DecodableV0 for RawTimestamp {
-    fn decode_v0(reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
-        let seconds = reader.take()?;
-        let nanoseconds = reader.take()?;
-        Ok(Self {
-            seconds,
-            nanoseconds,
-        })
-    }
 }
 
 // Linux-specific stuff
 #[cfg(target_os = "linux")]
 mod linux {
-    use crate::FileType;
-
     use super::*;
 
     use libc::makedev;
