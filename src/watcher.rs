@@ -1,6 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::Sender,
+};
 
-use crate::{Checkpoint, diff::Diff, error::Result};
+use crate::{Change, Checkpoint, diff::Diff, error::Result};
 
 #[derive(Debug)]
 pub struct Watcher {
@@ -14,11 +17,15 @@ impl Watcher {
         })
     }
 
-    pub fn checkpoint(&self) -> Checkpoint {
+    pub fn checkpoint(&self) -> Result<Checkpoint> {
+        Checkpoint::capture(&self.path)
+    }
+
+    pub fn diff(&self, _since: &Checkpoint) -> Result<Diff> {
         todo!()
     }
 
-    pub fn diff(&self, _checkpoint: &Checkpoint) -> Result<Diff> {
+    pub fn watch(&self, tx: Sender<Change>) -> Result<()> {
         todo!()
     }
 }
