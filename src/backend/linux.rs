@@ -1,6 +1,10 @@
 use std::{path::Path, sync::Arc};
 
-use crate::{Change, Checkpoint, Result, error::Error};
+use crate::{
+    Change, Checkpoint, Diff, Result,
+    diff::{ExactDiff, ExactDiffInner},
+    error::Error,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct CheckpointInner {
@@ -31,6 +35,8 @@ impl Iterator for DiffIter {
     }
 }
 
-pub(crate) fn diff(old: Arc<CheckpointInner>, new: Arc<CheckpointInner>) -> Result<DiffIter> {
-    todo!()
+pub(crate) fn diff(_old: Arc<CheckpointInner>, _new: Arc<CheckpointInner>) -> Result<Diff> {
+    Ok(Diff::Exact(Box::new(ExactDiff(ExactDiffInner::Platform(
+        DiffIter,
+    )))))
 }
