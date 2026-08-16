@@ -1,9 +1,17 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    io::{BufRead, Write},
+    path::Path,
+    sync::Arc,
+};
 
 use crate::{
     Change, Checkpoint, Diff, Result,
     diff::{ExactDiff, ExactDiffInner},
-    error::Error,
+    error::{Error, DecodeError},
+    format::{
+        DecodableV0, Encodable,
+        cursor::{Reader, Writer},
+    },
 };
 
 #[derive(Debug, Clone)]
@@ -21,6 +29,18 @@ impl Checkpoint {
         Err(Error::UnsupportedPlatform(
             crate::format::header::Platform::CURRENT,
         ))
+    }
+}
+
+impl Encodable for CheckpointInner {
+    fn encode(&self, _writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        todo!()
+    }
+}
+
+impl DecodableV0 for CheckpointInner {
+    fn decode_v0(_reader: &mut Reader<impl BufRead>) -> std::result::Result<Self, DecodeError> {
+        todo!()
     }
 }
 

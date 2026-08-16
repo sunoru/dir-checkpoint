@@ -237,6 +237,7 @@ impl FileInfo {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(Eq, PartialEq))]
 struct FileEntry {
     name: OsString,
     file_type: FileType,
@@ -246,6 +247,7 @@ struct FileEntry {
 type FileTreeMap = HashMap<FileId, SmallVec<[FileEntry; 1]>>;
 
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(Eq, PartialEq))]
 pub(crate) struct FileTree {
     root_id: FileId,
     files: FileTreeMap,

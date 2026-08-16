@@ -319,8 +319,6 @@ impl Buffer {
     }
 }
 
-// SSTODO: put implementations here
-
 /// Many tests for this module are ignored because they require admin privileges.
 /// They have to be run manually with `cargo test -- --ignored` in an admin session.
 #[cfg(test)]
@@ -333,8 +331,19 @@ mod tests {
     #[ignore = "requires admin privileges"]
     fn capture_real_directory() {
         let dir = env!("CARGO_MANIFEST_DIR");
-        let _checkpoint = Checkpoint::capture(dir).unwrap();
-        // TODO:
+        let checkpoint = Checkpoint::capture(dir).unwrap();
+        let serialized = checkpoint.to_bytes();
+        let deserialized = Checkpoint::from_bytes(&serialized).unwrap();
+        assert_eq!(
+            checkpoint.inner.usn_journal_id,
+            deserialized.inner.usn_journal_id
+        );
+        assert_eq!(checkpoint.inner.next_usn, deserialized.inner.next_usn);
+        assert_eq!(
+            checkpoint.inner.volume_path.0,
+            deserialized.inner.volume_path.0
+        );
+        assert_eq!(checkpoint.inner.file_tree, deserialized.inner.file_tree);
     }
 
     #[test]
