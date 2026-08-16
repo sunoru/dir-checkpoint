@@ -19,6 +19,15 @@ pub enum Error {
     #[error("the USN journal is not available")]
     JournalNotAvailable,
 
+    #[error("the USN journal is corrupted")]
+    JournalCorrupted,
+
+    #[error("the USN journal is truncated")]
+    JournalTruncated,
+
+    #[error("the checkpoints are out of order")]
+    CheckpointOutofOrder,
+
     #[error("too many nested directories. limit: {limit}")]
     TooDeep { limit: usize },
 

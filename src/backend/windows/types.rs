@@ -4,10 +4,9 @@ use std::{
     io::{BufRead, Write},
     mem::MaybeUninit,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    path::Path,
 };
 
-use cap_std::{ambient_authority, fs::Dir};
+use cap_std::fs::Dir;
 use windows::{
     Wdk::Storage::FileSystem::{
         IO_REPARSE_TAG_LX_BLK, IO_REPARSE_TAG_LX_CHR, IO_REPARSE_TAG_LX_FIFO,
@@ -50,6 +49,16 @@ impl OwnedHandleExt for OwnedHandle {
     }
 }
 
+pub(crate) trait DirExt {
+    fn raw_handle(&self) -> HANDLE;
+}
+
+impl DirExt for Dir {
+    fn raw_handle(&self) -> HANDLE {
+        HANDLE(self.as_raw_handle())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FileId {
     pub(crate) volume_serial_number: u64,
@@ -74,11 +83,6 @@ impl FileId {
         }
     }
 
-    pub(crate) fn read_dir(path: &Path) -> windows::core::Result<Self> {
-        let dir = Dir::open_ambient_dir(path, ambient_authority())?;
-        Self::read_dir_handle(HANDLE(dir.as_raw_handle()))
-    }
-
     #[cfg(test)]
     pub(crate) fn mock(n: u64) -> Self {
         Self {
@@ -93,8 +97,18 @@ impl FileId {
 impl Eq for FileId {}
 impl Hash for FileId {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.volume_serial_number.hash(state);
-        self.file_id.Identifier.hash(state);
+        // We don't care about the volume serial number for now (#1)
+        // self.volume_serial_number.hash(state);
+
+        // And for FILE_ID_128, we could just use a simpler hash function:
+        // xor the upper 64 bits with the lower 64 bits.
+        // This is possible because:
+        // - On NTFS, the upper 64 bits are always 0, and the lower 64 bits are unique;
+        // - On ReFS, the upper 64 bits are unique, and the lower 64 bits are an index of the
+        //   parent directory.
+        let result: [u8; 8] =
+            std::array::from_fn(|i| self.file_id.Identifier[i] ^ self.file_id.Identifier[8 + i]);
+        state.write_u64(u64::from_ne_bytes(result));
     }
 }
 

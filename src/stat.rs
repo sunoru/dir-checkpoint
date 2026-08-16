@@ -44,7 +44,7 @@ pub(crate) struct RawEntry {
 }
 
 /// Maximum depth of the directory tree to scan
-const MAX_DEPTH: usize = 4096;
+pub(crate) const MAX_DEPTH: usize = 4096;
 
 fn scan(
     ctx: &ScanContext,

@@ -1,12 +1,16 @@
-mod types;
+pub(crate) mod diff;
+pub(crate) mod scan;
+pub(crate) mod types;
 pub use types::FileTypeExt;
-pub(crate) use types::{FileId, RawFileType, RawTimestamp};
 
 use std::{
+    ffi::OsString,
+    fmt::Debug,
     io::{BufRead, Write},
     mem::offset_of,
-    os::windows::io::OwnedHandle,
-    path::Path,
+    os::windows::{ffi::OsStringExt, io::OwnedHandle},
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use windows::{
@@ -32,8 +36,8 @@ use windows::{
 };
 
 use crate::{
-    Checkpoint, Diff, Error, Result,
-    backend::windows::types::OwnedHandleExt,
+    Checkpoint, Error, Result,
+    backend::{scan::FileTree, windows::types::OwnedHandleExt},
     error::DecodeError,
     format::{
         DecodableV0, Encodable,
@@ -46,7 +50,7 @@ pub(crate) struct CheckpointInner {
     usn_journal_id: u64,
     next_usn: i64,
     volume_path: VolumePath,
-    root_id: FileId,
+    file_tree: FileTree,
 }
 
 impl Checkpoint {
@@ -165,12 +169,12 @@ fn capture_checkpoint(path: &Path, may_create_journal: bool) -> Result<Checkpoin
         return Err(Error::UnsupportedFileSystem);
     }
 
-    let inner = CheckpointInner {
+    let inner = Arc::new(CheckpointInner {
         usn_journal_id: journal_data.UsnJournalID,
         next_usn: journal_data.NextUsn,
         volume_path,
-        root_id: FileId::read_dir(path).map_err(map_err)?,
-    };
+        file_tree: FileTree::scan(path)?,
+    });
     Ok(Checkpoint { inner })
 }
 
@@ -194,6 +198,12 @@ impl DecodableV0 for VolumePath {
         let len: u8 = reader.take()?;
         let v = reader.take_vec(len as usize)?;
         Ok(Self(v))
+    }
+}
+
+impl From<&VolumePath> for PathBuf {
+    fn from(v: &VolumePath) -> Self {
+        Self::from(OsString::from_wide(&v.0))
     }
 }
 
@@ -261,7 +271,7 @@ impl Encodable for CheckpointInner {
         writer.put(self.usn_journal_id)?;
         writer.put(self.next_usn)?;
         writer.encode(&self.volume_path)?;
-        writer.encode(self.root_id)
+        writer.encode(&self.file_tree)
     }
 }
 
@@ -270,21 +280,46 @@ impl DecodableV0 for CheckpointInner {
         let usn_journal_id = reader.take()?;
         let next_usn = reader.take()?;
         let volume_path = reader.decode_v0()?;
-        let root_id = reader.decode_v0()?;
+        let file_tree = reader.decode_v0()?;
         Ok(Self {
             usn_journal_id,
             next_usn,
             volume_path,
-            root_id,
+            file_tree,
         })
     }
 }
 
-impl CheckpointInner {
-    pub(crate) fn diff(&self, _since: &Self) -> Result<Diff> {
-        todo!()
+pub(crate) const BUFFER_SIZE: usize = 32 * 1024;
+#[repr(align(8))]
+#[derive(Clone)]
+pub(crate) struct Buffer([u8; BUFFER_SIZE]);
+
+impl Debug for Buffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Buffer").finish()
     }
 }
+
+impl Buffer {
+    pub(crate) fn new() -> Self {
+        Self([0u8; BUFFER_SIZE])
+    }
+
+    pub(crate) fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr()
+    }
+
+    pub(crate) fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.0.as_mut_ptr()
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+// SSTODO: put implementations here
 
 /// Many tests for this module are ignored because they require admin privileges.
 /// They have to be run manually with `cargo test -- --ignored` in an admin session.

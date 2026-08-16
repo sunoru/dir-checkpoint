@@ -7,7 +7,10 @@ use std::{
 
 use crate::{
     error::DecodeError,
-    format::cursor::{Reader, Writer},
+    format::{
+        DecodableV0, Encodable,
+        cursor::{Reader, Writer},
+    },
 };
 
 /// Native path unit
@@ -90,6 +93,7 @@ fn usize_as_u16(n: usize) -> std::io::Result<u16> {
 }
 
 impl<W: Write> Writer<W> {
+    /// Encodes a path with a shared prefix from the previous entry
     pub(crate) fn encode_path(&mut self, path: &Path) -> std::io::Result<()> {
         let bytes = to_native_units(path.as_os_str());
         let shared = common_prefix_len(&bytes, &self.path_state.prev_path_units);
@@ -103,6 +107,7 @@ impl<W: Write> Writer<W> {
 }
 
 impl<R: BufRead> Reader<R> {
+    /// Decodes a path with a shared prefix from the previous entry
     pub(crate) fn decode_path_v0(&mut self) -> Result<PathBuf, DecodeError> {
         let shared: u16 = self.take()?;
         let suffix_len: u16 = self.take()?;
@@ -130,5 +135,21 @@ impl<R: BufRead> Reader<R> {
         self.path_state.prev_path = Some(path.clone());
 
         Ok(path)
+    }
+}
+
+impl Encodable for &OsStr {
+    fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        let encoded = to_native_units(self);
+        writer.put(encoded.len() as u16)?;
+        writer.put_slice(&encoded)
+    }
+}
+
+impl DecodableV0 for OsString {
+    fn decode_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
+        let len: u16 = reader.take()?;
+        let v = reader.take_vec(len as usize)?;
+        Ok(from_native_units(v))
     }
 }

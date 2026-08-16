@@ -1,9 +1,6 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-use crate::{
-    Checkpoint,
-    error::{Error, Result},
-};
+use crate::{Change, Checkpoint, Result, error::Error};
 
 #[derive(Debug, Clone)]
 pub(crate) struct CheckpointInner {
@@ -23,8 +20,17 @@ impl Checkpoint {
     }
 }
 
-impl CheckpointInner {
-    pub(crate) fn diff(&self, _other: &Self) -> Result<crate::diff::Diff> {
+#[derive(Debug, Clone)]
+pub(crate) struct DiffIter;
+
+impl Iterator for DiffIter {
+    type Item = Result<Change>;
+
+    fn next(&mut self) -> Option<Self::Item> {
         todo!()
     }
+}
+
+pub(crate) fn diff(old: Arc<CheckpointInner>, new: Arc<CheckpointInner>) -> Result<DiffIter> {
+    todo!()
 }

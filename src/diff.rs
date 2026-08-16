@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{FileType, error::Result, stat};
+use crate::{FileType, backend, error::Result, stat};
 
 /// The kind of a change.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -66,6 +66,8 @@ pub struct ExactDiff(pub(crate) ExactDiffInner);
 #[derive(Debug, Clone)]
 pub(crate) enum ExactDiffInner {
     Stat(stat::DiffIter),
+    // Platform dependent diff
+    Platform(backend::DiffIter),
 }
 
 impl Iterator for ExactDiff {
@@ -74,13 +76,15 @@ impl Iterator for ExactDiff {
     fn next(&mut self) -> Option<Self::Item> {
         match &mut self.0 {
             ExactDiffInner::Stat(iter) => iter.next(),
+            ExactDiffInner::Platform(iter) => iter.next(),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnknownReason {
-    // SSTODO:
+    JournalIdMismatch,
+    JournalTruncated,
 }
 
 #[derive(Debug)]

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::{
     Diff, backend,
     error::{DecodeError, Result},
@@ -5,14 +7,14 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct Checkpoint {
-    pub(crate) inner: backend::CheckpointInner,
+    pub(crate) inner: Arc<backend::CheckpointInner>,
 }
 
 impl Checkpoint {
     // `capture` is implemented in the backend modules.
 
-    pub fn diff(&self, since: &Self) -> Result<Diff> {
-        self.inner.diff(&since.inner)
+    pub fn diff(&self, since: Self) -> Result<Diff> {
+        backend::diff(since.inner.clone(), self.inner.clone())
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
