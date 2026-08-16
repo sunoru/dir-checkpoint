@@ -20,7 +20,7 @@ pub struct Checkpoint {
 impl Checkpoint {
     // `capture` is implemented in the backend modules.
 
-    pub fn diff(&self, since: Self) -> crate::Result<Diff> {
+    pub fn diff(&self, since: &Self) -> crate::Result<Diff> {
         backend::diff(since.inner.clone(), self.inner.clone())
     }
 

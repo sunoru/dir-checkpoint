@@ -8,6 +8,7 @@ pub(crate) use windows::{
     diff::{DiffIter, diff},
     scan,
     types::{self, FileId, RawFileType, RawTimestamp},
+    watch::{WatchIter, WatcherInner},
 };
 
 #[cfg(unix)]
@@ -20,9 +21,9 @@ pub(crate) use unix::{FileId, RawFileType, RawTimestamp};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{CheckpointInner, DiffIter, diff};
+pub(crate) use macos::{CheckpointInner, DiffIter, WatchIter, WatcherInner, diff};
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{CheckpointInner, DiffIter, diff};
+pub(crate) use linux::{CheckpointInner, DiffIter, WatchIter, WatcherInner, diff};

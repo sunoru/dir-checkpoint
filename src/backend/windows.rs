@@ -1,6 +1,8 @@
 pub(crate) mod diff;
+pub(crate) mod replay;
 pub(crate) mod scan;
 pub(crate) mod types;
+pub(crate) mod watch;
 pub use types::FileTypeExt;
 
 use std::{
@@ -110,7 +112,28 @@ fn capture_checkpoint(path: &Path, may_create_journal: bool) -> Result<Checkpoin
 
     let volume_path = get_volume(path).map_err(map_err)?;
     let volume_handle = open_volume(&volume_path, may_create_journal).map_err(map_err)?;
-    let (journal_data, bytes_returned) = match query_journal(&volume_handle) {
+    let journal_data = ensure_journal(&volume_handle, path, may_create_journal)?;
+
+    let inner = Arc::new(CheckpointInner {
+        usn_journal_id: journal_data.UsnJournalID,
+        next_usn: journal_data.NextUsn,
+        volume_path,
+        // The journal is queried before the scan so that anything that happens during the scan is
+        // replayed by a later diff instead of being lost.
+        file_tree: FileTree::scan(path)?,
+    });
+    Ok(Checkpoint { inner })
+}
+
+/// Queries the USN journal of the volume, creating it first if it doesn't exist yet and we may.
+fn ensure_journal(
+    volume_handle: &OwnedHandle,
+    path: &Path,
+    may_create_journal: bool,
+) -> Result<USN_JOURNAL_DATA_V1> {
+    let map_err = |err: windows::core::Error| Error::windows_io(path, err);
+
+    let (journal_data, bytes_returned) = match query_journal(volume_handle) {
         Ok(ret) => ret,
         Err(e) if is_win32_error(&e, ERROR_JOURNAL_DELETE_IN_PROGRESS) => {
             // Journal is being deleted. User should try again later.
@@ -146,7 +169,7 @@ fn capture_checkpoint(path: &Path, may_create_journal: bool) -> Result<Checkpoin
                     )
                     .map_err(map_err)?;
                 }
-                query_journal(&volume_handle).map_err(map_err)?
+                query_journal(volume_handle).map_err(map_err)?
             } else {
                 return Err(Error::JournalNotAvailable);
             }
@@ -169,20 +192,14 @@ fn capture_checkpoint(path: &Path, may_create_journal: bool) -> Result<Checkpoin
         return Err(Error::UnsupportedFileSystem);
     }
 
-    let inner = Arc::new(CheckpointInner {
-        usn_journal_id: journal_data.UsnJournalID,
-        next_usn: journal_data.NextUsn,
-        volume_path,
-        file_tree: FileTree::scan(path)?,
-    });
-    Ok(Checkpoint { inner })
+    Ok(journal_data)
 }
 
 /// The volume name for a mount point.
 ///
 /// Format: `\\?\Volume{GUID}`
 #[derive(Debug, Clone)]
-struct VolumePath(Vec<u16>);
+pub(crate) struct VolumePath(Vec<u16>);
 
 impl Encodable for VolumePath {
     fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
