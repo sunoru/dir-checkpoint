@@ -23,7 +23,8 @@ pub enum ChangeKind {
 /// A change to a file.
 ///
 /// `path` is relative to the root directory of the checkpoint.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Hash))]
 pub struct Change {
     pub path: PathBuf,
     pub kind: ChangeKind,

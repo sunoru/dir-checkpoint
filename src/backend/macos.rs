@@ -6,14 +6,14 @@ use std::{
 };
 
 use crate::{
-    Change, Checkpoint, Diff, Result, Watch, Watcher,
+    Change, Checkpoint, Diff, Result, WatcherEvent,
     diff::{ExactDiff, ExactDiffInner},
     error::DecodeError,
     format::{
         DecodableV0, Encodable,
         cursor::{Reader, Writer},
     },
-    watcher::{Event, Stop},
+    watcher::Stop,
 };
 
 #[derive(Debug, Clone)]
@@ -21,9 +21,8 @@ pub(crate) struct CheckpointInner {
     // TODO:
 }
 
-impl Checkpoint {
-    /// Captures a checkpoint of the directory at `path`.
-    pub fn capture(_path: impl AsRef<Path>) -> Result<Self> {
+impl CheckpointInner {
+    pub(crate) fn capture(_path: impl AsRef<Path>) -> Result<Self> {
         todo!()
     }
 }
@@ -60,50 +59,16 @@ pub(crate) fn diff(_old: Arc<CheckpointInner>, _new: Arc<CheckpointInner>) -> Re
 #[derive(Debug)]
 pub(crate) struct WatcherInner;
 
-impl Watcher {
-    /// Opens a watcher on the directory at `path`.
-    pub fn open(_path: impl AsRef<Path>) -> Result<Self> {
+impl WatcherInner {
+    pub(crate) fn open(_path: impl AsRef<Path>) -> Result<Self> {
         todo!()
     }
 
-    /// Captures a checkpoint of the watched directory.
-    pub fn checkpoint(&self) -> Result<Checkpoint> {
+    pub(crate) fn open_since(_path: impl AsRef<Path>, _since: &Checkpoint) -> Result<Self> {
         todo!()
     }
 
-    /// The changes between `since` and now.
-    pub fn diff(&self, _since: &Checkpoint) -> Result<Diff> {
-        todo!()
-    }
-
-    /// Streams the changes that happen from now on.
-    pub fn watch(&self) -> Result<Watch> {
-        todo!()
-    }
-
-    /// Streams the changes that happened since `since`, and then the ones that keep happening.
-    pub fn watch_since(&self, _since: &Checkpoint) -> Result<Watch> {
-        todo!()
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct WatchIter;
-
-impl Iterator for WatchIter {
-    type Item = Result<Event>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        todo!()
-    }
-}
-
-impl WatchIter {
     pub(crate) fn checkpoint(&self) -> Checkpoint {
-        todo!()
-    }
-
-    pub(crate) fn resync(&mut self) -> Result<()> {
         todo!()
     }
 
@@ -112,6 +77,14 @@ impl WatchIter {
     }
 
     pub(crate) fn set_poll_interval(&mut self, _interval: Duration) {
+        todo!()
+    }
+}
+
+impl Iterator for WatcherInner {
+    type Item = Result<WatcherEvent>;
+
+    fn next(&mut self) -> Option<Self::Item> {
         todo!()
     }
 }

@@ -28,6 +28,9 @@ pub enum Error {
     #[error("the checkpoints are out of order")]
     CheckpointOutofOrder,
 
+    #[error("the watch handler panicked")]
+    WatchPanicked,
+
     #[error("too many nested directories. limit: {limit}")]
     TooDeep { limit: usize },
 

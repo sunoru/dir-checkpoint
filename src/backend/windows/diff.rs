@@ -5,8 +5,8 @@ use crate::{
     backend::{
         CheckpointInner,
         windows::{
-            VolumePath, open_volume, query_journal,
-            replay::{Journal, Replay, Replayer, TypeSource},
+            checkpoint::{VolumePath, open_volume, query_journal},
+            replay::{Replayer, TypeSource},
         },
     },
     diff::{ExactDiffInner, UnknownReason},
@@ -85,17 +85,16 @@ pub(crate) fn diff(old: Arc<CheckpointInner>, new: Arc<CheckpointInner>) -> Resu
         return Ok(Diff::Unknown { reason });
     }
 
-    let volume_serial_number = new.file_tree.volume_serial_number();
     let target_usn = new.next_usn;
-    let journal = Journal::new(
+    let mut replayer = Replayer::new(
         volume_handle,
         new.volume_path.clone(),
         new.usn_journal_id,
         old.next_usn,
+        // The diff is replayed on top of the tree of the old checkpoint.
+        old.file_tree.clone(),
+        TypeSource::Checkpoint(new),
     );
-    // The diff is replayed on top of the tree of the old checkpoint.
-    let replay = Replay::new(old.file_tree.clone(), TypeSource::Checkpoint(new));
-    let mut replayer = Replayer::new(journal, replay, volume_serial_number);
 
     // Read the first batch here so that a journal that has been trimmed past the old checkpoint
     // is reported as an unknown diff rather than as an error halfway through the iteration.

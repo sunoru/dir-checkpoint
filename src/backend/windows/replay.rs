@@ -4,8 +4,8 @@
 //! the same thing: the records of the journal are read in order and applied to the tree that was
 //! captured at the start, and every record that touches the watched root turns into a [`Change`].
 //! The only difference is where the replay stops, so the machinery lives here and
-//! [`super::diff::DiffIter`] / [`super::watch::WatchIter`] only decide what to do when the journal
-//! runs out.
+//! [`super::diff::DiffIter`] / [`super::watcher::WatcherInner`] only decide what to do when the
+//! journal runs out.
 
 use core::slice;
 use std::{
@@ -44,39 +44,246 @@ use crate::{
         BUFFER_SIZE, Buffer, CheckpointInner, FileId,
         scan::FileTree,
         types::OwnedHandleExt,
-        windows::{VolumePath, is_win32_error},
+        windows::checkpoint::{VolumePath, is_win32_error},
     },
 };
 
 /// The size of the header `FSCTL_READ_USN_JOURNAL` writes before the first record.
 const USN_JOURNAL_HEADER_SIZE: usize = 8;
 
-/// A cursor over the USN journal of a volume.
+/// Reads the USN journal of a volume and turns its records into [`Change`]s.
 #[derive(Debug, Clone)]
-pub(crate) struct Journal {
+pub(crate) struct Replayer {
+    // Reading the journal.
     volume_handle: Arc<OwnedHandle>,
     volume_path: VolumePath,
     usn_journal_id: u64,
+    volume_serial_number: u64,
     buffer: Box<Buffer>,
     bytes_returned: u32,
-    /// The USN the next [`Journal::fill`] starts from.
-    next_usn: i64,
+
+    // Where the replay is. Three USNs that are easy to mix up:
+    /// The USN the next [`Replayer::fill`] starts from, which runs ahead by a whole batch.
+    read_usn: i64,
+    /// The USN of the first record that has not been replayed yet.
+    replayed_usn: i64,
+    /// The USN of the record that was replayed last.
+    record_usn: i64,
+    state: State,
+
+    // What the replay has built up so far.
+    /// The tree as of the point of the journal that has been replayed so far.
+    tree: FileTree,
+    /// The reasons already reported for each file that is currently open.
+    ///
+    /// A file that is written to over and over produces one record per write, and reporting each
+    /// of them as a `Modified` is rarely what a caller wants. The reasons accumulate until the
+    /// file is closed, and a watch additionally clears them whenever the journal runs dry (see
+    /// [`Replayer::end_of_batch`]) so that a file that stays open forever is still reported again
+    /// as it keeps changing.
+    reported_reasons: HashMap<FileId, u32>,
+    /// Where the file of the last `USN_REASON_RENAME_OLD_NAME` record was.
+    pending_rename: Option<PendingRename>,
+    /// The changes of the last replayed record that have not been yielded yet.
+    pending: VecDeque<Change>,
+    types: TypeSource,
 }
 
-impl Journal {
+#[derive(Debug, Clone, Copy)]
+enum State {
+    NeedFill,
+    Batch { offset: usize },
+    Done,
+}
+
+/// Where the type of a file that the replay has not seen before comes from.
+#[derive(Debug, Clone)]
+pub(crate) enum TypeSource {
+    /// A diff has the tree of the newer checkpoint, which still carries the reparse tag of every
+    /// file that survived the range.
+    Checkpoint(Arc<CheckpointInner>),
+    /// A live watch has no such tree. A record carries no reparse tag, so a symlink created while
+    /// watching is reported as a plain file or directory.
+    // TODO: look the tag up with `OpenFileById` on the volume handle when the record says the file
+    // is a reparse point.
+    Live,
+}
+
+/// The old half of a rename, which is a record of its own.
+#[derive(Debug, Clone)]
+struct PendingRename {
+    file_id: FileId,
+    parent_id: FileId,
+    name: OsString,
+    path: PathBuf,
+    /// The USN of the record, so that a checkpoint taken between the two halves resumes before it.
+    usn: i64,
+}
+
+impl Replayer {
     pub(crate) fn new(
         volume_handle: Arc<OwnedHandle>,
         volume_path: VolumePath,
         usn_journal_id: u64,
         start_usn: i64,
+        tree: FileTree,
+        types: TypeSource,
     ) -> Self {
         Self {
             volume_handle,
             volume_path,
             usn_journal_id,
+            volume_serial_number: tree.volume_serial_number(),
             buffer: Box::new(Buffer::new()),
             bytes_returned: 0,
-            next_usn: start_usn,
+            read_usn: start_usn,
+            replayed_usn: start_usn,
+            record_usn: start_usn,
+            state: State::NeedFill,
+            tree,
+            reported_reasons: HashMap::new(),
+            pending_rename: None,
+            pending: VecDeque::new(),
+            types,
+        }
+    }
+
+    pub(crate) fn tree(&self) -> &FileTree {
+        &self.tree
+    }
+
+    /// Closes the coalescing window, see [`Replayer::reported_reasons`].
+    pub(crate) fn end_of_batch(&mut self) {
+        self.reported_reasons.clear();
+    }
+
+    /// The USN a checkpoint may be taken at right now.
+    ///
+    /// This is not [`Replayer::replayed_usn`]: a record whose changes have not all been yielded
+    /// yet, and the first half of a rename that has not been paired up yet, both hold it back.
+    /// Replaying a record twice only duplicates changes, whereas skipping one loses them.
+    pub(crate) fn safe_usn(&self) -> i64 {
+        match (&self.pending_rename, self.pending.is_empty()) {
+            (Some(rename), _) => rename.usn,
+            (None, false) => self.record_usn,
+            (None, true) => self.replayed_usn,
+        }
+    }
+
+    /// Reads the first batch eagerly so that a journal that has already dropped the records we
+    /// need is reported before any change is yielded.
+    pub(crate) fn prime(&mut self) -> Result<()> {
+        match self.fill() {
+            Ok(true) => {
+                self.state = State::Batch {
+                    offset: USN_JOURNAL_HEADER_SIZE,
+                };
+                Ok(())
+            }
+            // Nothing to read yet; `next_change` will try again.
+            Ok(false) => Ok(()),
+            Err(err) => {
+                self.state = State::Done;
+                Err(err)
+            }
+        }
+    }
+
+    /// The next change, or `None` when the journal has been read up to `target` (or to its end
+    /// when there is no target).
+    ///
+    /// Without a target the replayer stays resumable: calling it again after `None` reads whatever
+    /// has been written to the journal in the meantime.
+    pub(crate) fn next_change(&mut self, target: Option<i64>) -> Option<Result<Change>> {
+        loop {
+            if let Some(change) = self.pending.pop_front() {
+                return Some(Ok(change));
+            }
+            match self.state {
+                State::Done => return None,
+                State::NeedFill => {
+                    if target.is_some_and(|target| self.read_usn >= target) {
+                        self.state = State::Done;
+                        return None;
+                    }
+                    match self.fill() {
+                        Ok(true) => {
+                            self.state = State::Batch {
+                                offset: USN_JOURNAL_HEADER_SIZE,
+                            };
+                        }
+                        // Exhausted for now. The state is left at `NeedFill` on purpose.
+                        Ok(false) => return None,
+                        Err(err) => {
+                            self.state = State::Done;
+                            return Some(Err(err));
+                        }
+                    }
+                }
+                State::Batch { offset } => {
+                    if let Err(err) = self.advance(offset, target) {
+                        return Some(Err(err));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Replays records from `offset` until one of them produces a change.
+    fn advance(&mut self, mut offset: usize, target: Option<i64>) -> Result<()> {
+        let bytes = self.bytes_returned as usize;
+        while offset + size_of::<USN_RECORD_V3>() <= bytes {
+            let (usn, record_length, info) = {
+                let record = self.record(offset);
+                let usn = record.usn();
+                if target.is_some_and(|target| usn >= target) {
+                    self.state = State::Done;
+                    self.replayed_usn = usn;
+                    return Ok(());
+                }
+                let record_length = record.record_length() as usize;
+                if record_length < size_of::<USN_RECORD_V3>() || offset + record_length > bytes {
+                    self.state = State::Done;
+                    return Err(Error::JournalCorrupted);
+                }
+                let file_id = record.file_id(self.volume_serial_number);
+                let parent_id = record.parent_file_id(self.volume_serial_number);
+                // The journal covers the whole volume, so most records are about files we don't
+                // care about. Only build a `RecordInfo` (which copies the name out) for the rest.
+                let info =
+                    (self.tree.contains(&parent_id) || self.tree.contains(&file_id)).then(|| {
+                        RecordInfo {
+                            file_id,
+                            parent_id,
+                            name: record.file_name(),
+                            reason: record.reason(),
+                            file_type: record.file_type(),
+                        }
+                    });
+                (usn, record_length, info)
+            };
+
+            offset += record_length;
+            self.record_usn = usn;
+            self.replayed_usn = self.peek_usn(offset);
+            self.state = State::Batch { offset };
+
+            if let Some(info) = info {
+                self.replay(usn, info);
+                return Ok(());
+            }
+        }
+        self.state = State::NeedFill;
+        self.replayed_usn = self.read_usn;
+        Ok(())
+    }
+
+    /// The USN of the record at `offset`, or the start of the next batch when the batch ends here.
+    fn peek_usn(&self, offset: usize) -> i64 {
+        if offset + size_of::<USN_RECORD_V3>() <= self.bytes_returned as usize {
+            self.record(offset).usn()
+        } else {
+            self.read_usn
         }
     }
 
@@ -88,7 +295,7 @@ impl Journal {
     /// `ReadDirectoryChangesW` read would.
     fn fill(&mut self) -> Result<bool> {
         let input = READ_USN_JOURNAL_DATA_V1 {
-            StartUsn: self.next_usn,
+            StartUsn: self.read_usn,
             ReasonMask: 0xffffffff, // All
             ReturnOnlyOnClose: 0,
             Timeout: 0,
@@ -115,7 +322,7 @@ impl Journal {
         }
         let more = self.bytes_returned as usize > USN_JOURNAL_HEADER_SIZE;
         if more {
-            self.next_usn = i64::from_ne_bytes(
+            self.read_usn = i64::from_ne_bytes(
                 self.buffer.as_slice()[0..USN_JOURNAL_HEADER_SIZE]
                     .try_into()
                     .expect("there are more than 8 bytes in the buffer"),
@@ -148,236 +355,6 @@ impl Journal {
             marker: PhantomData,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum State {
-    NeedFill,
-    Batch { offset: usize },
-    Done,
-}
-
-/// Walks the journal and turns its records into [`Change`]s.
-#[derive(Debug, Clone)]
-pub(crate) struct Replayer {
-    journal: Journal,
-    replay: Replay,
-    volume_serial_number: u64,
-    state: State,
-    /// The USN of the first record that has not been replayed yet.
-    cursor: i64,
-    /// The USN of the record that was replayed last.
-    record_usn: i64,
-}
-
-impl Replayer {
-    pub(crate) fn new(journal: Journal, replay: Replay, volume_serial_number: u64) -> Self {
-        let start_usn = journal.next_usn;
-        Self {
-            journal,
-            replay,
-            volume_serial_number,
-            state: State::NeedFill,
-            cursor: start_usn,
-            record_usn: start_usn,
-        }
-    }
-
-    /// Reads the first batch eagerly so that a journal that has already dropped the records we
-    /// need is reported before any change is yielded.
-    pub(crate) fn prime(&mut self) -> Result<()> {
-        match self.journal.fill() {
-            Ok(true) => {
-                self.state = State::Batch {
-                    offset: USN_JOURNAL_HEADER_SIZE,
-                };
-                Ok(())
-            }
-            // Nothing to read yet; `next_change` will try again.
-            Ok(false) => Ok(()),
-            Err(err) => {
-                self.state = State::Done;
-                Err(err)
-            }
-        }
-    }
-
-    /// The next change, or `None` when the journal has been read up to `target` (or to its end
-    /// when there is no target).
-    ///
-    /// Without a target the replayer stays resumable: calling it again after `None` reads whatever
-    /// has been written to the journal in the meantime.
-    pub(crate) fn next_change(&mut self, target: Option<i64>) -> Option<Result<Change>> {
-        loop {
-            if let Some(change) = self.replay.pending.pop_front() {
-                return Some(Ok(change));
-            }
-            match self.state {
-                State::Done => return None,
-                State::NeedFill => {
-                    if target.is_some_and(|target| self.journal.next_usn >= target) {
-                        self.state = State::Done;
-                        return None;
-                    }
-                    match self.journal.fill() {
-                        Ok(true) => {
-                            self.state = State::Batch {
-                                offset: USN_JOURNAL_HEADER_SIZE,
-                            };
-                        }
-                        // Exhausted for now. The state is left at `NeedFill` on purpose.
-                        Ok(false) => return None,
-                        Err(err) => {
-                            self.state = State::Done;
-                            return Some(Err(err));
-                        }
-                    }
-                }
-                State::Batch { offset } => {
-                    if let Err(err) = self.advance(offset, target) {
-                        return Some(Err(err));
-                    }
-                }
-            }
-        }
-    }
-
-    /// Replays records from `offset` until one of them produces a change.
-    fn advance(&mut self, mut offset: usize, target: Option<i64>) -> Result<()> {
-        let bytes = self.journal.bytes_returned as usize;
-        while offset + size_of::<USN_RECORD_V3>() <= bytes {
-            let (usn, record_length, info) = {
-                let record = self.journal.record(offset);
-                let usn = record.usn();
-                if target.is_some_and(|target| usn >= target) {
-                    self.state = State::Done;
-                    self.cursor = usn;
-                    return Ok(());
-                }
-                let record_length = record.record_length() as usize;
-                if record_length < size_of::<USN_RECORD_V3>() || offset + record_length > bytes {
-                    self.state = State::Done;
-                    return Err(Error::JournalCorrupted);
-                }
-                let file_id = record.file_id(self.volume_serial_number);
-                let parent_id = record.parent_file_id(self.volume_serial_number);
-                // The journal covers the whole volume, so most records are about files we don't
-                // care about. Only build a `RecordInfo` (which copies the name out) for the rest.
-                let info = (self.replay.tree.contains(&parent_id)
-                    || self.replay.tree.contains(&file_id))
-                .then(|| RecordInfo {
-                    file_id,
-                    parent_id,
-                    name: record.file_name(),
-                    reason: record.reason(),
-                    file_type: record.file_type(),
-                });
-                (usn, record_length, info)
-            };
-
-            offset += record_length;
-            self.record_usn = usn;
-            self.cursor = self.peek_usn(offset);
-            self.state = State::Batch { offset };
-
-            if let Some(info) = info {
-                self.replay.replay(usn, info);
-                return Ok(());
-            }
-        }
-        self.state = State::NeedFill;
-        self.cursor = self.journal.next_usn;
-        Ok(())
-    }
-
-    /// The USN of the record at `offset`, or the start of the next batch when the batch ends here.
-    fn peek_usn(&self, offset: usize) -> i64 {
-        if offset + size_of::<USN_RECORD_V3>() <= self.journal.bytes_returned as usize {
-            self.journal.record(offset).usn()
-        } else {
-            self.journal.next_usn
-        }
-    }
-
-    /// The USN a checkpoint may be taken at right now.
-    ///
-    /// This is not [`Replayer::cursor`]: a record whose changes have not all been yielded yet, and
-    /// the first half of a rename that has not been paired up yet, both hold it back. Replaying a
-    /// record twice only duplicates changes, whereas skipping one loses them.
-    pub(crate) fn safe_usn(&self) -> i64 {
-        if let Some(rename) = &self.replay.pending_rename {
-            rename.usn
-        } else if self.replay.pending.is_empty() {
-            self.cursor
-        } else {
-            self.record_usn
-        }
-    }
-
-    pub(crate) fn tree(&self) -> &FileTree {
-        &self.replay.tree
-    }
-
-    /// Closes the coalescing window, see [`Replay::reported_reasons`].
-    pub(crate) fn end_of_batch(&mut self) {
-        self.replay.reported_reasons.clear();
-    }
-}
-
-/// Where the type of a file that the replay has not seen before comes from.
-#[derive(Debug, Clone)]
-pub(crate) enum TypeSource {
-    /// A diff has the tree of the newer checkpoint, which still carries the reparse tag of every
-    /// file that survived the range.
-    Checkpoint(Arc<CheckpointInner>),
-    /// A live watch has no such tree. A record carries no reparse tag, so a symlink created while
-    /// watching is reported as a plain file or directory.
-    // TODO: look the tag up with `OpenFileById` on the volume handle when the record says the file
-    // is a reparse point.
-    Live,
-}
-
-/// The state a replay carries between records.
-#[derive(Debug, Clone)]
-pub(crate) struct Replay {
-    /// The tree as of the point of the journal that has been replayed so far.
-    tree: FileTree,
-    /// The reasons already reported for each file that is currently open.
-    ///
-    /// A file that is written to over and over produces one record per write, and reporting each
-    /// of them as a `Modified` is rarely what a caller wants. The reasons accumulate until the
-    /// file is closed, and a watch additionally clears them whenever the journal runs dry (see
-    /// [`Replayer::end_of_batch`]) so that a file that stays open forever is still reported again
-    /// as it keeps changing.
-    reported_reasons: HashMap<FileId, u32>,
-    /// Where the file of the last `USN_REASON_RENAME_OLD_NAME` record was.
-    pending_rename: Option<PendingRename>,
-    /// The changes of the last replayed record that have not been yielded yet.
-    pending: VecDeque<Change>,
-    types: TypeSource,
-}
-
-/// The old half of a rename, which is a record of its own.
-#[derive(Debug, Clone)]
-struct PendingRename {
-    file_id: FileId,
-    parent_id: FileId,
-    name: OsString,
-    path: PathBuf,
-    /// The USN of the record, so that a checkpoint taken between the two halves resumes before it.
-    usn: i64,
-}
-
-impl Replay {
-    pub(crate) fn new(tree: FileTree, types: TypeSource) -> Self {
-        Self {
-            tree,
-            reported_reasons: HashMap::new(),
-            pending_rename: None,
-            pending: VecDeque::new(),
-            types,
-        }
-    }
 
     /// The type of the file a record is about.
     ///
@@ -391,7 +368,7 @@ impl Replay {
         known.unwrap_or(from_record)
     }
 
-    /// Replays one record onto [`Replay::tree`] and queues the changes it describes.
+    /// Replays one record onto [`Replayer::tree`] and queues the changes it describes.
     fn replay(&mut self, usn: i64, record: RecordInfo) {
         let RecordInfo {
             file_id,
@@ -622,7 +599,7 @@ impl UsnRecord<'_> {
     /// The type of the file as far as the record tells.
     ///
     /// A record has no reparse tag, so a symlink can't be told apart here. See
-    /// [`Replay::file_type`].
+    /// [`Replayer::file_type`].
     fn file_type(&self) -> FileType {
         // SAFETY: see ^1
         let attrs = unsafe { (&raw const (*self.ptr).FileAttributes).read_unaligned() };

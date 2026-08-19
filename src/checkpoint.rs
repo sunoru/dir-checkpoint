@@ -1,5 +1,6 @@
 use std::{
     io::{BufRead, BufReader, BufWriter, Read, Write},
+    path::Path,
     sync::Arc,
 };
 
@@ -18,7 +19,21 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
-    // `capture` is implemented in the backend modules.
+    /// Captures a checkpoint of the directory at `path`.
+    ///
+    /// # Platform-specific behavior
+    /// - **Linux**: not supported since there is no "journal" on Linux. Use
+    ///   [`StatCheckpoint::capture`](crate::StatCheckpoint::capture) or
+    ///   [`Watcher::checkpoint`](crate::Watcher::checkpoint) instead.
+    /// - **Windows**: requires administrator privileges to open the volume handle for USN journal
+    ///   access. If the USN journal does not exist, it will be automatically created. This is a
+    ///   persistent operation on the volume and may affect other software that interacts with it.
+    ///   See [`Checkpoint::capture_if_journal_exists`] if you want to avoid such behavior.
+    /// - **macOS**: unimplemented yet.
+    pub fn capture(path: impl AsRef<Path>) -> crate::Result<Self> {
+        let inner = Arc::new(backend::CheckpointInner::capture(path)?);
+        Ok(Self { inner })
+    }
 
     pub fn diff(&self, since: &Self) -> crate::Result<Diff> {
         backend::diff(since.inner.clone(), self.inner.clone())

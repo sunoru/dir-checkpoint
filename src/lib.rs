@@ -14,7 +14,7 @@ pub use error::{Error, Result};
 pub use file_type::FileType;
 pub use format::{CheckpointKind, Encoding};
 pub use stat::StatCheckpoint;
-pub use watcher::{Event, Stopper, Watch, Watcher};
+pub use watcher::{Stopper, WatchHandle, Watcher, WatcherEvent};
 
 #[cfg(test)]
 pub mod test_utils;

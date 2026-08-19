@@ -88,7 +88,7 @@ pub(crate) struct FileInfo {
     volume_serial_number: u64,
 }
 
-impl<'a> Iterator for ScanDir<'a> {
+impl Iterator for ScanDir<'_> {
     type Item = Result<FileInfo>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -127,7 +127,7 @@ impl<'a> Iterator for ScanDir<'a> {
 // We use `read_unaligned`s to ensure the correctness because windows API doesn't
 // guarantee the offset always has a 8 byte alignment and compiler optimization
 // might introduce an UB.
-impl<'a> ScanDir<'a> {
+impl ScanDir<'_> {
     fn fill_buffer(&mut self, restart: bool) -> Result<bool> {
         let class = if restart {
             FileIdExtdDirectoryRestartInfo
@@ -428,7 +428,7 @@ impl Encodable for FileTree {
         writer.encode(self.root_id)?;
         let file_id_count = self.files.len() as u32;
         writer.put(file_id_count)?;
-        let file_count: u32 = self.files.iter().map(|(_, v)| v.len() as u32).sum();
+        let file_count: u32 = self.files.values().map(|v| v.len() as u32).sum();
         writer.put(file_count)?;
         for (id, entries) in self.files.iter() {
             for entry in entries {
