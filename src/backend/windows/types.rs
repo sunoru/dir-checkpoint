@@ -3,10 +3,8 @@ use std::{
     hash::Hash,
     io::{BufRead, Write},
     mem::MaybeUninit,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
 };
 
-use cap_std::fs::Dir;
 use windows::{
     Wdk::Storage::FileSystem::{
         IO_REPARSE_TAG_LX_BLK, IO_REPARSE_TAG_LX_CHR, IO_REPARSE_TAG_LX_FIFO,
@@ -32,32 +30,6 @@ use crate::{
         cursor::{Reader, Writer},
     },
 };
-
-pub(crate) trait OwnedHandleExt {
-    fn raw(&self) -> HANDLE;
-    fn from_handle(handle: HANDLE) -> Self;
-}
-
-impl OwnedHandleExt for OwnedHandle {
-    fn raw(&self) -> HANDLE {
-        HANDLE(self.as_raw_handle())
-    }
-
-    fn from_handle(handle: HANDLE) -> Self {
-        // SAFETY: the caller should pass in a valid handle
-        unsafe { OwnedHandle::from_raw_handle(handle.0) }
-    }
-}
-
-pub(crate) trait DirExt {
-    fn raw_handle(&self) -> HANDLE;
-}
-
-impl DirExt for Dir {
-    fn raw_handle(&self) -> HANDLE {
-        HANDLE(self.as_raw_handle())
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FileId {

@@ -7,7 +7,7 @@ use crate::{
     backend::{
         FileId,
         scan::{ScanDir, scan_dir},
-        types::DirExt,
+        utils::DirExt,
     },
     error::Result,
     stat::RawEntry,

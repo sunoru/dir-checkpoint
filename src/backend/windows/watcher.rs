@@ -12,10 +12,10 @@ use crate::{
     backend::{
         CheckpointInner, FileId,
         scan::FileTree,
-        types::DirExt,
         windows::{
             checkpoint::{VolumePath, ensure_journal, get_volume, open_volume, query_journal},
             replay::{Replayer, TypeSource},
+            utils::DirExt,
         },
     },
     diff::UnknownReason,

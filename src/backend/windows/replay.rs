@@ -41,9 +41,9 @@ use windows::Win32::{
 use crate::{
     Change, Error, FileType, Result,
     backend::{
-        BUFFER_SIZE, Buffer, CheckpointInner, FileId,
+        CheckpointInner, FileId,
         scan::FileTree,
-        types::OwnedHandleExt,
+        utils::{BUFFER_SIZE, Buffer, OwnedHandleExt},
         windows::checkpoint::{VolumePath, is_win32_error},
     },
 };

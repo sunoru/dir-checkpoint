@@ -32,7 +32,7 @@ use windows::{
 
 use crate::{
     Checkpoint, Error, Result,
-    backend::{scan::FileTree, windows::types::OwnedHandleExt},
+    backend::{scan::FileTree, utils::OwnedHandleExt},
     error::DecodeError,
     format::{
         DecodableV0, Encodable,

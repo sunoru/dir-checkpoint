@@ -22,7 +22,10 @@ use windows::{
 
 use crate::{
     Error, FileType, Result,
-    backend::{BUFFER_SIZE, Buffer, FileId, RawTimestamp, types::DirExt},
+    backend::{
+        FileId, RawTimestamp,
+        utils::{BUFFER_SIZE, Buffer, DirExt},
+    },
     error::DecodeError,
     format::{
         DecodableV0, Encodable,
@@ -139,7 +142,7 @@ impl ScanDir<'_> {
             GetFileInformationByHandleEx(
                 self.handle,
                 class,
-                self.buffer.0.as_mut_ptr().cast(),
+                self.buffer.as_mut_ptr().cast(),
                 BUFFER_SIZE as u32,
             )
         };

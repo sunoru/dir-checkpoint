@@ -4,11 +4,11 @@ mod windows;
 pub use windows::FileTypeExt;
 #[cfg(windows)]
 pub(crate) use windows::{
-    BUFFER_SIZE, Buffer,
     checkpoint::CheckpointInner,
     diff::{DiffIter, diff},
     scan,
-    types::{self, FileId, RawFileType, RawTimestamp},
+    types::{FileId, RawFileType, RawTimestamp},
+    utils,
     watcher::WatcherInner,
 };
 
