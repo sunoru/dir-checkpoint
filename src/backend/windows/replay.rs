@@ -1,12 +1,3 @@
-//! Replaying the USN journal onto a [`FileTree`].
-//!
-//! Both a diff (a bounded range between two checkpoints) and a watch (an open-ended stream) are
-//! the same thing: the records of the journal are read in order and applied to the tree that was
-//! captured at the start, and every record that touches the watched root turns into a [`Change`].
-//! The only difference is where the replay stops, so the machinery lives here and
-//! [`super::diff::DiffIter`] / [`super::watcher::WatcherInner`] only decide what to do when the
-//! journal runs out.
-
 use core::slice;
 use std::{
     collections::{HashMap, VecDeque},
@@ -51,27 +42,25 @@ use crate::{
 /// The size of the header `FSCTL_READ_USN_JOURNAL` writes before the first record.
 const USN_JOURNAL_HEADER_SIZE: usize = 8;
 
-/// Reads the USN journal of a volume and turns its records into [`Change`]s.
+/// Opens a volume's USN journal, replays the records, builds a tree, and yields the changes.
 #[derive(Debug, Clone)]
 pub(crate) struct Replayer {
-    // Reading the journal.
+    // Fields for reading the journal.
     volume_handle: Arc<OwnedHandle>,
     volume_path: VolumePath,
     usn_journal_id: u64,
-    volume_serial_number: u64,
     buffer: Box<Buffer>,
     bytes_returned: u32,
-
-    // Where the replay is. Three USNs that are easy to mix up:
-    /// The USN the next [`Replayer::fill`] starts from, which runs ahead by a whole batch.
+    state: State,
+    /// The USN the next [`Replayer::fill_buffer`] starts from.
     read_usn: i64,
+
     /// The USN of the first record that has not been replayed yet.
     replayed_usn: i64,
     /// The USN of the record that was replayed last.
     record_usn: i64,
-    state: State,
 
-    // What the replay has built up so far.
+    // Fields for the replay
     /// The tree as of the point of the journal that has been replayed so far.
     tree: FileTree,
     /// The reasons already reported for each file that is currently open.
@@ -133,19 +122,30 @@ impl Replayer {
             volume_handle,
             volume_path,
             usn_journal_id,
-            volume_serial_number: tree.volume_serial_number(),
             buffer: Box::new(Buffer::new()),
             bytes_returned: 0,
+            state: State::NeedFill,
             read_usn: start_usn,
             replayed_usn: start_usn,
             record_usn: start_usn,
-            state: State::NeedFill,
             tree,
             reported_reasons: HashMap::new(),
             pending_rename: None,
             pending: VecDeque::new(),
             types,
         }
+    }
+
+    pub(crate) fn volume_handle(&self) -> &Arc<OwnedHandle> {
+        &self.volume_handle
+    }
+
+    pub(crate) fn volume_path(&self) -> &VolumePath {
+        &self.volume_path
+    }
+
+    pub(crate) fn usn_journal_id(&self) -> u64 {
+        self.usn_journal_id
     }
 
     pub(crate) fn tree(&self) -> &FileTree {
@@ -170,25 +170,6 @@ impl Replayer {
         }
     }
 
-    /// Reads the first batch eagerly so that a journal that has already dropped the records we
-    /// need is reported before any change is yielded.
-    pub(crate) fn prime(&mut self) -> Result<()> {
-        match self.fill() {
-            Ok(true) => {
-                self.state = State::Batch {
-                    offset: USN_JOURNAL_HEADER_SIZE,
-                };
-                Ok(())
-            }
-            // Nothing to read yet; `next_change` will try again.
-            Ok(false) => Ok(()),
-            Err(err) => {
-                self.state = State::Done;
-                Err(err)
-            }
-        }
-    }
-
     /// The next change, or `None` when the journal has been read up to `target` (or to its end
     /// when there is no target).
     ///
@@ -202,18 +183,22 @@ impl Replayer {
             match self.state {
                 State::Done => return None,
                 State::NeedFill => {
-                    if target.is_some_and(|target| self.read_usn >= target) {
+                    if let Some(target) = target
+                        && self.read_usn >= target
+                    {
                         self.state = State::Done;
                         return None;
                     }
-                    match self.fill() {
+                    match self.fill_buffer() {
                         Ok(true) => {
                             self.state = State::Batch {
                                 offset: USN_JOURNAL_HEADER_SIZE,
                             };
                         }
-                        // Exhausted for now. The state is left at `NeedFill` on purpose.
-                        Ok(false) => return None,
+                        Ok(false) => {
+                            // When the journal is exhausted, leave the state as `NeedFill`.
+                            return None;
+                        }
                         Err(err) => {
                             self.state = State::Done;
                             return Some(Err(err));
@@ -246,8 +231,8 @@ impl Replayer {
                     self.state = State::Done;
                     return Err(Error::JournalCorrupted);
                 }
-                let file_id = record.file_id(self.volume_serial_number);
-                let parent_id = record.parent_file_id(self.volume_serial_number);
+                let file_id = record.file_id(self.tree.volume_serial_number());
+                let parent_id = record.parent_file_id(self.tree.volume_serial_number());
                 // The journal covers the whole volume, so most records are about files we don't
                 // care about. Only build a `RecordInfo` (which copies the name out) for the rest.
                 let info =
@@ -293,7 +278,7 @@ impl Replayer {
     /// `BytesToWaitFor` is zero, so a watch polls instead of parking in the kernel. The journal is
     /// a persistent log with an explicit cursor, so polling cannot lose a record the way a missing
     /// `ReadDirectoryChangesW` read would.
-    fn fill(&mut self) -> Result<bool> {
+    fn fill_buffer(&mut self) -> Result<bool> {
         let input = READ_USN_JOURNAL_DATA_V1 {
             StartUsn: self.read_usn,
             ReasonMask: 0xffffffff, // All

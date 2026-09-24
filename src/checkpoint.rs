@@ -15,13 +15,14 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct Checkpoint {
+    // Use Arc to make it easily cloneable when diffing.
     pub(crate) inner: Arc<backend::CheckpointInner>,
 }
 
 impl Checkpoint {
     /// Captures a checkpoint of the directory at `path`.
     ///
-    /// # Platform-specific behavior
+    /// # Platform-specific behaviors
     /// - **Linux**: not supported since there is no "journal" on Linux. Use
     ///   [`StatCheckpoint::capture`](crate::StatCheckpoint::capture) or
     ///   [`Watcher::checkpoint`](crate::Watcher::checkpoint) instead.

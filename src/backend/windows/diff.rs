@@ -12,11 +12,10 @@ use crate::{
     diff::{ExactDiffInner, UnknownReason},
 };
 
-/// Replays the journal between two checkpoints.
 #[derive(Debug, Clone)]
 pub(crate) struct DiffIter {
     replayer: Replayer,
-    /// The USN of the newer checkpoint. Records at or after it are not part of this diff.
+    /// The final USN of the newer checkpoint.
     target_usn: i64,
     done: bool,
 }
@@ -86,7 +85,7 @@ pub(crate) fn diff(old: Arc<CheckpointInner>, new: Arc<CheckpointInner>) -> Resu
     }
 
     let target_usn = new.next_usn;
-    let mut replayer = Replayer::new(
+    let replayer = Replayer::new(
         volume_handle,
         new.volume_path.clone(),
         new.usn_journal_id,
@@ -95,20 +94,6 @@ pub(crate) fn diff(old: Arc<CheckpointInner>, new: Arc<CheckpointInner>) -> Resu
         old.file_tree.clone(),
         TypeSource::Checkpoint(new),
     );
-
-    // Read the first batch here so that a journal that has been trimmed past the old checkpoint
-    // is reported as an unknown diff rather than as an error halfway through the iteration.
-    if let Err(err) = replayer.prime() {
-        return match err {
-            Error::JournalTruncated => Ok(Diff::Unknown {
-                reason: UnknownReason::JournalTruncated,
-            }),
-            Error::JournalNotAvailable => Ok(Diff::Unknown {
-                reason: UnknownReason::JournalIdMismatch,
-            }),
-            err => Err(err),
-        };
-    }
 
     Ok(Diff::Exact(Box::new(ExactDiff(ExactDiffInner::Platform(
         DiffIter {

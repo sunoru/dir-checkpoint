@@ -16,7 +16,7 @@ impl std::fmt::Debug for Buffer {
 }
 
 impl Buffer {
-    pub(crate) fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self([0u8; BUFFER_SIZE])
     }
 

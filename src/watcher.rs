@@ -10,35 +10,31 @@ use crate::{Change, Checkpoint, Error, backend, diff::UnknownReason, error::Resu
 
 /// Watches a directory and reports the changes to it as they happen.
 ///
-/// A watcher is the stream itself: it starts recording when it is opened and yields one
-/// [`WatcherEvent`] per change from there on. [`Iterator::next`] blocks until there is something to
-/// report, so a watcher is usually either driven on a thread of its own or handed to
-/// [`Watcher::spawn`]. It is `Send`, and [`Watcher::stopper`] is what ends it from the outside.
-///
-/// The stream is *at least once*: a change is never missed, but a change that happens while the
-/// watcher is starting up, or one that a resumed watcher replays across the seam, may be reported
-/// twice.
+/// A watcher is an iterator over [`WatcherEvent`]s. [`Iterator::next`] blocks until there is
+/// something to report, so you probably want to have the watcher in its own thread.
+/// [`Watcher::stopper`] can be used to end it from outside.
 ///
 /// # Taking a checkpoint while watching
 ///
-/// [`Watcher::checkpoint`] hands out the point the caller has been told about, which
-/// [`Watcher::open_since`] can pick back up later. It needs `&self`, so it cannot be called from
-/// inside a `for` loop over the watcher — the loop holds the watcher mutably borrowed. Drive the
-/// stream with `while let` instead:
+/// [`Watcher::checkpoint`] yields a [`Checkpoint`] that can be used to compare against later.
+/// It can also be picked up by [`Watcher::open_since`] to resume the watcher.
+///
+/// Since this function needs `&self`, it cannot be called from inside a `for` loop over the
+/// watcher. You need to use `while let` instead:
 ///
 /// ```no_run
-/// # use dir_checkpoint::{Watcher, WatcherEvent};
-/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-/// let mut watcher = Watcher::open("some/dir")?;
-/// while let Some(event) = watcher.next() {
-///     match event? {
-///         WatcherEvent::Change(change) => println!("{}", change.path.display()),
-///         WatcherEvent::Desynced { .. } => println!("lost track, rescanned"),
+/// use dir_checkpoint::{Watcher, WatcherEvent};
+/// fn main() -> Result<(), Box<dyn std::error::Error>> {
+///     let mut watcher = Watcher::open("some/dir")?;
+///     while let Some(event) = watcher.next() {
+///         match event? {
+///             WatcherEvent::Change(change) => println!("changed: {}", change.path.display()),
+///             WatcherEvent::Desynced { .. } => println!("lost track, rescanned"),
+///         }
+///         std::fs::write("resume.cpt", watcher.checkpoint().to_bytes())?;
 ///     }
-///     std::fs::write("resume.ckpt", watcher.checkpoint().to_bytes())?;
+///     Ok(())
 /// }
-/// # Ok(())
-/// # }
 /// ```
 #[derive(Debug)]
 pub struct Watcher {

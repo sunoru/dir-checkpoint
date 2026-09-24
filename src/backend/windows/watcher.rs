@@ -1,5 +1,4 @@
 use std::{
-    os::windows::io::OwnedHandle,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -13,7 +12,7 @@ use crate::{
         CheckpointInner, FileId,
         scan::FileTree,
         windows::{
-            checkpoint::{VolumePath, ensure_journal, get_volume, open_volume, query_journal},
+            checkpoint::{ensure_journal, get_volume, open_volume, query_journal},
             replay::{Replayer, TypeSource},
             utils::DirExt,
         },
@@ -30,9 +29,6 @@ const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Debug)]
 pub(crate) struct WatcherInner {
     path: PathBuf,
-    volume_path: VolumePath,
-    volume_handle: Arc<OwnedHandle>,
-    usn_journal_id: u64,
     replayer: Replayer,
     /// An event to hand out before the journal is read, used for the desync that
     /// [`WatcherInner::open_since`] may start with.
@@ -58,9 +54,9 @@ impl WatcherInner {
     pub(crate) fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             inner: Arc::new(CheckpointInner {
-                usn_journal_id: self.usn_journal_id,
+                usn_journal_id: self.replayer.usn_journal_id(),
                 next_usn: self.replayer.safe_usn(),
-                volume_path: self.volume_path.clone(),
+                volume_path: self.replayer.volume_path().clone(),
                 file_tree: self.replayer.tree().clone(),
             }),
         }
@@ -79,13 +75,14 @@ impl WatcherInner {
     /// The changes that happened in between are lost by definition, which is why this only runs
     /// after the journal has already told us it can no longer answer for our cursor.
     fn restart(&mut self) -> Result<()> {
+        let volume_handle = self.replayer.volume_handle().clone();
+        let volume_path = self.replayer.volume_path().clone();
         let (journal, _) =
-            query_journal(&self.volume_handle).map_err(|e| Error::windows_io(&self.path, e))?;
+            query_journal(&volume_handle).map_err(|e| Error::windows_io(&self.path, e))?;
         let tree = FileTree::scan(&self.path)?;
-        self.usn_journal_id = journal.UsnJournalID;
         self.replayer = Replayer::new(
-            self.volume_handle.clone(),
-            self.volume_path.clone(),
+            volume_handle,
+            volume_path,
             journal.UsnJournalID,
             journal.NextUsn,
             tree,
@@ -173,9 +170,6 @@ fn open_watcher(
             tree,
             TypeSource::Live,
         ),
-        volume_path,
-        volume_handle,
-        usn_journal_id: journal.UsnJournalID,
         queued: desynced.map(|reason| WatcherEvent::Desynced { reason }),
         stop: Arc::new(Stop::default()),
         poll_interval: DEFAULT_POLL_INTERVAL,
