@@ -26,10 +26,14 @@ impl FileId {
 // Linux-specific stuff
 #[cfg(target_os = "linux")]
 mod linux {
+    #[allow(
+        clippy::wildcard_imports,
+        reason = "a cfg-gated part of the parent module"
+    )]
     use super::*;
 
     use libc::makedev;
-    use rustix::fs::{AtFlags, Statx, StatxFlags, StatxTimestamp, statx};
+    use rustix::fs::{Statx, StatxFlags, StatxTimestamp, statx};
 
     impl FileId {
         fn from_statx(st: &Statx) -> Self {
@@ -134,6 +138,10 @@ pub(crate) use linux::{ScanContext, read_root};
 // Other unix - apple, freebsd, etc.
 #[cfg(not(target_os = "linux"))]
 mod other {
+    #[allow(
+        clippy::wildcard_imports,
+        reason = "a cfg-gated part of the parent module"
+    )]
     use super::*;
 
     #[derive(Debug, Clone)]

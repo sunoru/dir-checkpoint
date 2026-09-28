@@ -276,6 +276,8 @@ mod tests {
 
     #[cfg(feature = "zstd")]
     mod zstd {
+        use crate::format::header::peek_header;
+
         use super::*;
 
         fn zstd_bytes(paths: &[&str]) -> Vec<u8> {
