@@ -32,20 +32,18 @@ impl Checkpoint {
     /// 1. The order of the changes is not guaranteed.
     /// 2. If a file ID is reused for a different file (with the same file type), it could be
     ///    incorrectly detected as a `Renamed`.
-    pub fn diff(&self, since: Self) -> crate::Result<Diff> {
+    pub fn diff(&self, since: &Self) -> crate::Result<Diff> {
         self.snapshot.diff(&since.snapshot)
         // #3
     }
 
-    pub fn diff_capture(&self, path: impl AsRef<Path>) -> crate::Result<(Diff, Self)> {
-        let (diff, new_snapshot) = self.snapshot.diff_capture(path)?;
-        Ok((
-            diff,
-            Self {
-                snapshot: new_snapshot,
-                cursor: None, // #3
-            },
-        ))
+    /// Updates the current checkpoint in place and returns the diff.
+    pub fn update(&mut self, path: impl AsRef<Path>) -> crate::Result<Diff> {
+        let new_snapshot = StatSnapshot::capture(path)?;
+        let diff = new_snapshot.diff(&self.snapshot)?;
+        self.snapshot = new_snapshot;
+        // #3
+        Ok(diff)
     }
 
     pub fn iter_files(&self) -> impl Iterator<Item = (&Path, &FileType)> {

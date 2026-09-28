@@ -158,10 +158,6 @@ impl StatSnapshot {
         Ok(Diff(DiffInner::Stat(iter)))
     }
 
-    pub(crate) fn diff_capture(&self, _path: impl AsRef<Path>) -> Result<(Diff, Self)> {
-        todo!()
-    }
-
     pub(crate) fn iter_files(&self) -> impl Iterator<Item = (&Path, &FileType)> {
         self.entries
             .entries
