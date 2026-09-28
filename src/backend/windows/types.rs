@@ -3,7 +3,7 @@ use std::{
     hash::Hash,
     io::{BufRead, Write},
     mem::MaybeUninit,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::AsRawHandle,
 };
 
 use cap_std::fs::Dir;
@@ -32,22 +32,6 @@ use crate::{
         cursor::{Reader, Writer},
     },
 };
-
-pub(crate) trait OwnedHandleExt {
-    fn raw(&self) -> HANDLE;
-    fn from_handle(handle: HANDLE) -> Self;
-}
-
-impl OwnedHandleExt for OwnedHandle {
-    fn raw(&self) -> HANDLE {
-        HANDLE(self.as_raw_handle())
-    }
-
-    fn from_handle(handle: HANDLE) -> Self {
-        // SAFETY: the caller should pass in a valid handle
-        unsafe { OwnedHandle::from_raw_handle(handle.0) }
-    }
-}
 
 pub(crate) trait DirExt {
     fn raw_handle(&self) -> HANDLE;
@@ -192,6 +176,16 @@ impl FileType {
         self.has_tag(IO_REPARSE_TAG_SYMLINK)
             || self.has_tag(IO_REPARSE_TAG_MOUNT_POINT)
             || self.has_tag(IO_REPARSE_TAG_LX_SYMLINK as u32)
+    }
+}
+
+#[cfg(test)]
+impl FileType {
+    pub(crate) const fn dir() -> Self {
+        Self::from_raw(FILE_ATTRIBUTE_DIRECTORY, 0)
+    }
+    pub(crate) const fn file() -> Self {
+        Self::from_raw(FILE_FLAGS_AND_ATTRIBUTES(0), 0)
     }
 }
 

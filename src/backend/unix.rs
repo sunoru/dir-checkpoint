@@ -1,3 +1,5 @@
+pub(crate) mod stat;
+
 use std::{
     fmt::Debug,
     hash::Hash,
@@ -102,6 +104,16 @@ impl FileType {
     }
     pub fn is_symlink(&self) -> bool {
         self.is(libc::S_IFLNK)
+    }
+}
+
+#[cfg(test)]
+impl FileType {
+    pub(crate) const fn dir() -> Self {
+        Self::from_mode(libc::S_IFDIR)
+    }
+    pub(crate) const fn file() -> Self {
+        Self::from_mode(libc::S_IFREG)
     }
 }
 

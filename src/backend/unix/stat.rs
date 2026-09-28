@@ -9,9 +9,8 @@ use rustix::fs::{AtFlags, Stat, fstat, statat};
 
 use crate::{
     Error, FileType,
-    backend::{FileId, RawTimestamp},
+    backend::{FileId, RawEntry, RawTimestamp},
     error::Result,
-    stat::RawEntry,
 };
 
 impl FileId {
@@ -223,7 +222,7 @@ impl Iterator for ReadDirStats<'_> {
     }
 }
 
-pub(super) fn read_dir_stats<'a>(
+pub(crate) fn read_dir_stats<'a>(
     ctx: &'a ScanContext,
     dir: &'a Dir,
     path: &'a Path,

@@ -1,6 +1,7 @@
 use std::io::{BufRead, Write};
 
 use crate::{
+    Checkpoint,
     error::DecodeError,
     format::{
         cursor::{Reader, Writer},
@@ -15,20 +16,42 @@ pub(crate) mod path;
 #[cfg(feature = "zstd")]
 pub(crate) mod zstd_impl;
 
-pub use header::{CheckpointKind, Encoding, EncodingKind, Platform};
+pub use header::{Encoding, EncodingKind, Platform};
 
 /// The current version of the checkpoint format.
 pub(crate) const CURRENT_VERSION: u8 = 0;
 
-pub(crate) trait EncodableCheckpoint: Sized {
-    const KIND: CheckpointKind;
+impl Checkpoint {
+    pub(crate) fn encode_payload(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
+        writer.encode(&self.snapshot)?;
+        writer.put(self.cursor.is_some())?;
+        if let Some(_cursor) = &self.cursor {
+            todo!("#3")
+        }
+        Ok(())
+    }
 
-    fn encode_payload(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()>;
-    fn decode_payload_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError>;
+    pub(crate) fn decode_payload_v0(
+        reader: &mut Reader<impl BufRead>,
+    ) -> Result<Self, DecodeError> {
+        let snapshot = reader.decode_v0()?;
+        let has_cursor: bool = reader.take()?;
+        let cursor = if has_cursor {
+            // #3
+            return Err(DecodeError::Corrupted);
+        } else {
+            None
+        };
 
-    fn encode(&self, writer: &mut Writer<impl Write>, encoding: Encoding) -> std::io::Result<()> {
+        Ok(Self { snapshot, cursor })
+    }
+
+    pub(crate) fn encode(
+        &self,
+        writer: &mut Writer<impl Write>,
+        encoding: Encoding,
+    ) -> std::io::Result<()> {
         let header = Header {
-            kind: Self::KIND,
             format_ver: CURRENT_VERSION,
             platform: Platform::CURRENT,
             encoding_kind: encoding.kind,
@@ -61,14 +84,8 @@ pub(crate) trait EncodableCheckpoint: Sized {
     }
 
     /// Decodes a whole checkpoint, including the check that nothing follows the payload.
-    fn decode(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
         let header = header::read_header(reader)?;
-        if header.kind != Self::KIND {
-            return Err(DecodeError::UnexpectedKind {
-                expected: Self::KIND,
-                actual: header.kind,
-            });
-        }
         if header.platform != Platform::CURRENT {
             return Err(DecodeError::UnexpectedPlatform {
                 expected: Platform::CURRENT,
@@ -123,4 +140,247 @@ impl<T: Encodable + ?Sized> Encodable for &T {
 
 pub(crate) trait DecodableV0: Sized {
     fn decode_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError>;
+}
+
+/// Tests for the whole checkpoint: the header and the encodings around the payload. The payload of
+/// the snapshot itself is tested in `crate::stat::format`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::path::PathBuf;
+
+    use crate::{format::header::HEADER_SIZE, stat::StatSnapshot};
+
+    // Offsets in the header, see `header`.
+    const FORMAT_VER: usize = 6;
+    const PLATFORM: usize = 7;
+    const ENCODING: usize = 8;
+
+    /// Builds a checkpoint whose entries differ only by path.
+    fn mock_paths<P: Into<PathBuf>>(
+        paths: impl IntoIterator<Item = P>,
+        has_birth_time: bool,
+    ) -> Checkpoint {
+        Checkpoint {
+            snapshot: StatSnapshot::mock_paths(paths, has_birth_time),
+            cursor: None,
+        }
+    }
+
+    #[test]
+    fn write_to_matches_to_bytes() {
+        let cpt = mock_paths(["a", "dir/b"], true);
+        let mut buf = Vec::new();
+        cpt.write_to(&mut buf).unwrap();
+        assert_eq!(buf, cpt.to_bytes());
+
+        let decoded = Checkpoint::from_reader(buf.as_slice()).unwrap();
+        assert_eq!(decoded.snapshot, cpt.snapshot);
+    }
+
+    // --- Format stability ---
+
+    /// Updating this requires a format version bump.
+    #[cfg(unix)]
+    #[test]
+    fn golden_bytes() {
+        let bytes = mock_paths(["dir", "dir/a"], false).to_bytes();
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            concat!(
+                "dc4b50541a0a0001000000000000000000000000000000000000020000000000",
+                "0300646972000000000000000001000000000000000000000000000000000000",
+                "00000000000000000000800000030002002f6100000000000000000200000000",
+                "00000000000000000000000000000000000000000000000080000000",
+            )
+        );
+    }
+
+    // --- Malformed input ---
+
+    #[test]
+    fn header_errors() {
+        let valid = mock_paths(["a"], true).to_bytes();
+        let patch = |i: usize, v: u8| {
+            let mut bytes = valid.clone();
+            bytes[i] = v;
+            Checkpoint::from_bytes(&bytes)
+        };
+        let other_platform = if valid[PLATFORM] == 1 { 2 } else { 1 };
+
+        assert!(matches!(patch(0, 0), Err(DecodeError::NotACheckpoint)));
+        assert!(matches!(
+            Checkpoint::from_bytes(&valid[..HEADER_SIZE - 1]),
+            Err(DecodeError::NotACheckpoint)
+        ));
+        assert!(matches!(
+            patch(PLATFORM, other_platform),
+            Err(DecodeError::UnexpectedPlatform { .. })
+        ));
+        assert!(matches!(
+            patch(PLATFORM, 0xFF),
+            Err(DecodeError::UnknownHeaderFlag {
+                name: "platform",
+                ..
+            })
+        ));
+        assert!(matches!(
+            patch(ENCODING, 0xFF),
+            Err(DecodeError::UnknownHeaderFlag {
+                name: "encoding",
+                ..
+            })
+        ));
+        assert!(matches!(
+            patch(FORMAT_VER, 0xFF),
+            Err(DecodeError::UnsupportedVersion { .. })
+        ));
+    }
+
+    #[test]
+    fn truncated_input() {
+        let bytes = mock_paths(["dir", "dir/a", "dir/b"], true).to_bytes();
+        for n in 0..bytes.len() {
+            assert!(
+                Checkpoint::from_bytes(&bytes[..n]).is_err(),
+                "accepted a {n}-byte prefix"
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_data() {
+        let mut bytes = mock_paths(["a"], true).to_bytes();
+        bytes.push(0);
+        assert!(matches!(
+            Checkpoint::from_bytes(&bytes),
+            Err(DecodeError::TrailingData)
+        ));
+    }
+
+    #[test]
+    fn bit_flips_never_panic() {
+        let bytes = mock_paths(["dir", "dir/a", "dir/b"], true).to_bytes();
+        for i in 0..bytes.len() {
+            for bit in 0..8 {
+                let mut flipped = bytes.clone();
+                flipped[i] ^= 1 << bit;
+                let _ = Checkpoint::from_bytes(&flipped);
+            }
+        }
+    }
+
+    // --- Zstd ---
+
+    #[cfg(feature = "zstd")]
+    mod zstd {
+        use super::*;
+
+        fn zstd_bytes(paths: &[&str]) -> Vec<u8> {
+            mock_paths(paths.to_vec(), true).to_bytes_with(Encoding::zstd(1))
+        }
+
+        #[test]
+        fn round_trip() {
+            let cpt = mock_paths(["a", "dir/b", "dir/c"], true);
+            for encoding in [
+                Encoding::zstd_default(),
+                Encoding::zstd(1),
+                Encoding::zstd(19),
+                // out of range in both directions; clamped rather than rejected
+                Encoding::zstd(-1000),
+                Encoding::zstd(1000),
+            ] {
+                let bytes = cpt.to_bytes_with(encoding);
+                // the header stays readable without decompressing
+                assert_eq!(
+                    peek_header(&bytes).unwrap().encoding_kind,
+                    EncodingKind::Zstd
+                );
+
+                let decoded = Checkpoint::from_bytes(&bytes).unwrap();
+                assert_eq!(decoded.snapshot, cpt.snapshot);
+            }
+        }
+
+        #[test]
+        fn write_to_matches_to_bytes() {
+            let cpt = mock_paths(["a", "dir/b"], true);
+            let encoding = Encoding::zstd(3);
+            let mut buf = Vec::new();
+            cpt.write_to_with(&mut buf, encoding).unwrap();
+            assert_eq!(buf, cpt.to_bytes_with(encoding));
+
+            let decoded = Checkpoint::from_reader(buf.as_slice()).unwrap();
+            assert_eq!(decoded.snapshot, cpt.snapshot);
+        }
+
+        #[test]
+        fn shrinks_repetitive_payloads() {
+            let paths: Vec<String> = (0..500).map(|i| format!("dir/file_{i}")).collect();
+            let cpt = mock_paths(paths, true);
+            assert!(cpt.to_bytes_with(Encoding::zstd(1)).len() < cpt.to_bytes().len() / 2);
+        }
+
+        #[test]
+        fn trailing_data() {
+            let mut bytes = zstd_bytes(&["a"]);
+            bytes.push(0);
+            assert!(matches!(
+                Checkpoint::from_bytes(&bytes),
+                Err(DecodeError::TrailingData)
+            ));
+
+            let mut bytes = zstd_bytes(&["a"]);
+            bytes.extend_from_slice(&zstd_bytes(&["a"]));
+            assert!(matches!(
+                Checkpoint::from_bytes(&bytes),
+                Err(DecodeError::TrailingData)
+            ));
+        }
+
+        #[test]
+        fn trailing_data_inside_the_frame() {
+            let cpt = mock_paths(["a"], true);
+            let mut payload = Vec::new();
+            {
+                let mut writer = Writer::new(&mut payload);
+                cpt.encode_payload(&mut writer).unwrap();
+            }
+            payload.push(0);
+
+            let mut bytes = cpt.to_bytes_with(Encoding::zstd(1));
+            bytes.truncate(HEADER_SIZE);
+            bytes.extend_from_slice(&::zstd::encode_all(payload.as_slice(), 1).unwrap());
+            assert!(matches!(
+                Checkpoint::from_bytes(&bytes),
+                Err(DecodeError::TrailingData)
+            ));
+        }
+
+        #[test]
+        fn truncated_input() {
+            let bytes = zstd_bytes(&["dir", "dir/a", "dir/b"]);
+            for n in 0..bytes.len() {
+                assert!(
+                    Checkpoint::from_bytes(&bytes[..n]).is_err(),
+                    "accepted a {n}-byte prefix"
+                );
+            }
+        }
+
+        #[test]
+        fn bit_flips_never_panic() {
+            let bytes = zstd_bytes(&["dir", "dir/a", "dir/b"]);
+            for i in 0..bytes.len() {
+                for bit in 0..8 {
+                    let mut flipped = bytes.clone();
+                    flipped[i] ^= 1 << bit;
+                    let _ = Checkpoint::from_bytes(&flipped);
+                }
+            }
+        }
+    }
 }

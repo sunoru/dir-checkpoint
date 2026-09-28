@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::format::header::{CheckpointKind, EncodingKind, Platform};
+use crate::format::header::{EncodingKind, Platform};
 
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
@@ -15,15 +15,6 @@ pub enum Error {
 
     #[error("checkpoint is not supported on the current file system.")]
     UnsupportedFileSystem,
-
-    #[error("the USN journal is not available")]
-    JournalNotAvailable,
-
-    #[error("the USN journal is corrupted")]
-    JournalCorrupted,
-
-    #[error("the USN journal is truncated")]
-    JournalTruncated,
 
     #[error("the checkpoints are out of order")]
     CheckpointOutofOrder,
@@ -77,12 +68,6 @@ pub enum DecodeError {
 
     #[error("unknown {name} value in the checkpoint header : {value}")]
     UnknownHeaderFlag { name: &'static str, value: u8 },
-
-    #[error("unexpected checkpoint kind (expected: {expected:?}, actual: {actual:?})")]
-    UnexpectedKind {
-        expected: CheckpointKind,
-        actual: CheckpointKind,
-    },
 
     #[error("unexpected checkpoint platform (expected: {expected:?}, actual: {actual:?})")]
     UnexpectedPlatform {

@@ -1,8 +1,9 @@
 use std::io::{BufRead, BufReader, Write};
 
 use crate::{
+    Checkpoint,
     error::DecodeError,
-    format::{EncodableCheckpoint, cursor::Reader, cursor::Writer},
+    format::cursor::{Reader, Writer},
 };
 
 fn clamp_level(level: i32) -> i32 {
@@ -11,7 +12,7 @@ fn clamp_level(level: i32) -> i32 {
 }
 
 pub(super) fn encode_payload(
-    checkpoint: &impl EncodableCheckpoint,
+    checkpoint: &Checkpoint,
     writer: impl Write,
     compression_level: i32,
 ) -> std::io::Result<()> {
@@ -23,14 +24,14 @@ pub(super) fn encode_payload(
     Ok(())
 }
 
-pub(super) fn decode_payload<C: EncodableCheckpoint>(
+pub(super) fn decode_payload(
     reader: &mut Reader<impl BufRead>,
     format_ver: u8,
-) -> Result<C, DecodeError> {
+) -> Result<Checkpoint, DecodeError> {
     let result = {
         let decoder = zstd::Decoder::with_buffer(reader.inner_mut())?.single_frame();
         let mut payload_reader = Reader::new(BufReader::new(decoder));
-        let result = C::decode_payload(&mut payload_reader, format_ver)?;
+        let result = Checkpoint::decode_payload(&mut payload_reader, format_ver)?;
         payload_reader.finish()?;
         result
     };

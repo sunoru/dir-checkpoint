@@ -1,20 +1,10 @@
 mod format;
 
-#[cfg(unix)]
-mod unix;
-#[cfg(windows)]
-mod windows;
-
 use smallvec::SmallVec;
-#[cfg(unix)]
-use unix as stat_backend;
-#[cfg(windows)]
-use windows as stat_backend;
 
 use std::{
     cmp::Ordering,
     collections::HashMap,
-    ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -22,26 +12,15 @@ use std::{
 use cap_std::{ambient_authority, fs::Dir};
 
 use crate::{
-    Change, Error, ExactDiff, FileType,
-    backend::{FileId, RawTimestamp},
-    diff::ExactDiffInner,
+    Change, Diff, Error, FileType,
+    backend::{self, FileId, RawEntry, RawTimestamp, ScanContext},
+    diff::DiffInner,
     error::Result,
     format::path::path_ord,
-    stat::stat_backend::ScanContext,
 };
 
 trait WalkDirCallback: FnMut(StatEntry) -> Result<()> {}
 impl<T: FnMut(StatEntry) -> Result<()>> WalkDirCallback for T {}
-
-#[derive(Debug)]
-pub(crate) struct RawEntry {
-    file_name: OsString,
-    file_id: FileId,
-    modification_time: RawTimestamp,
-    birth_time: RawTimestamp,
-    size: u64,
-    file_type: FileType,
-}
 
 /// Maximum depth of the directory tree to scan
 pub(crate) const MAX_DEPTH: usize = 4096;
@@ -56,7 +35,7 @@ fn scan(
     if depth > MAX_DEPTH {
         return Err(Error::TooDeep { limit: MAX_DEPTH });
     }
-    for entry in stat_backend::read_dir_stats(ctx, dir, &prefix)? {
+    for entry in backend::read_dir_stats(ctx, dir, &prefix)? {
         let RawEntry {
             file_name,
             file_id,
@@ -94,7 +73,7 @@ fn scan(
 
 fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<(FileId, bool)> {
     let root = Dir::open_ambient_dir(path, ambient_authority()).map_err(|e| Error::io(path, e))?;
-    let (root_id, ctx) = stat_backend::read_root(&root, path)?;
+    let (root_id, ctx) = backend::read_root(&root, path)?;
     scan(&ctx, &root, PathBuf::new(), 0, &mut cb)?;
     Ok((root_id, ctx.has_birth_time()))
 }
@@ -132,6 +111,7 @@ impl StatEntry {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(test, derive(Eq, PartialEq))]
 struct StatEntries {
     /// Entries are sorted by path
     entries: Vec<StatEntry>,
@@ -151,14 +131,14 @@ impl StatEntries {
 
 /// A checkpoint of the state of a directory based on the stat information.
 #[derive(Debug, Clone)]
-pub struct StatCheckpoint {
+#[cfg_attr(test, derive(Eq, PartialEq))]
+pub(crate) struct StatSnapshot {
     root_id: FileId,
     entries: Arc<StatEntries>,
 }
 
-impl StatCheckpoint {
-    /// Captures the current state of a directory.
-    pub fn capture(path: impl AsRef<Path>) -> Result<Self> {
+impl StatSnapshot {
+    pub(crate) fn capture(path: impl AsRef<Path>) -> Result<Self> {
         let mut entries = Vec::new();
         let (root_id, has_birth_time) = walk_dir(path.as_ref(), |entry| {
             entries.push(entry);
@@ -170,28 +150,19 @@ impl StatCheckpoint {
         })
     }
 
-    /// Calculates the diff between two checkpoints.
-    ///
-    /// Note that it must be an exact diff since we should always be able to calculate the diff if
-    /// we can scan the directory.
-    ///
-    /// # Known issues
-    /// 1. The order of the changes is not guaranteed.
-    /// 2. If a file ID is reused for a different file (with the same file type), it could be
-    ///    incorrectly detected as a `Renamed`.
-    pub fn diff(&self, since: &Self) -> Result<ExactDiff> {
+    pub(crate) fn diff(&self, since: &Self) -> Result<Diff> {
         if self.root_id != since.root_id {
             return Err(Error::RootMismatch);
         }
         let iter = DiffIter::new(since.entries.clone(), self.entries.clone());
-        Ok(ExactDiff(ExactDiffInner::Stat(iter)))
+        Ok(Diff(DiffInner::Stat(iter)))
     }
 
-    pub fn diff_capture(&self, _path: impl AsRef<Path>) -> Result<ExactDiff> {
+    pub(crate) fn diff_capture(&self, _path: impl AsRef<Path>) -> Result<(Diff, Self)> {
         todo!()
     }
 
-    pub fn iter_files(&self) -> impl Iterator<Item = (&Path, &FileType)> {
+    pub(crate) fn iter_files(&self) -> impl Iterator<Item = (&Path, &FileType)> {
         self.entries
             .entries
             .iter()
@@ -479,14 +450,13 @@ mod tests {
     use super::*;
 
     use crate::test_utils::{
-        EXAMPLE_CHANGES, Scenario, TestCheckpoint, TestDir, check_changes, check_diff,
-        collect_changes, copy_file, create_file, create_hard_link, delete_file, example_setup,
-        make_changes, modify_file, rename_file, run_scenario,
+        EXAMPLE_CHANGES, TestDir, check_changes, check_diff, collect_changes, create_file,
+        example_setup, make_changes, modify_file,
     };
 
     // --- Tests for the state machine without touching the file system ---
 
-    impl StatCheckpoint {
+    impl StatSnapshot {
         /// Creates a stat checkpoint from a list of entries
         ///
         /// Element type is:
@@ -535,15 +505,15 @@ mod tests {
 
     macro_rules! check_mock_diff {
         ($old:expr, $new:expr, $expected:expr) => {
-            let old = StatCheckpoint::mock($old);
-            let new = StatCheckpoint::mock($new);
+            let old = StatSnapshot::mock($old);
+            let new = StatSnapshot::mock($new);
             check_diff!(old, new, $expected, true);
         };
     }
     macro_rules! check_mock_birth_diff {
         ($old:expr, $new:expr, $expected:expr) => {
-            let old = StatCheckpoint::mock_birth($old);
-            let new = StatCheckpoint::mock_birth($new);
+            let old = StatSnapshot::mock_birth($old);
+            let new = StatSnapshot::mock_birth($new);
             check_diff!(old, new, $expected, true);
         };
     }
@@ -624,8 +594,8 @@ mod tests {
     /// A file id is reused by a file with a differen type
     #[test]
     fn file_id_reuse() {
-        let old = StatCheckpoint::mock([("a", 1, 0)]);
-        let new = StatCheckpoint::mock_full([("a", 1, 100, 0, FileType::dir())], true);
+        let old = StatSnapshot::mock([("a", 1, 0)]);
+        let new = StatSnapshot::mock_full([("a", 1, 100, 0, FileType::dir())], true);
         check_diff!(
             old,
             new,
@@ -663,53 +633,47 @@ mod tests {
     /// This ensures their behavior is consistent.
     #[test]
     fn no_birth_time() {
-        let old = StatCheckpoint::mock_full([("a", 1, 100, 0, FileType::file())], false);
-        let new = StatCheckpoint::mock_full([("b", 1, 200, 0, FileType::file())], false);
+        let old = StatSnapshot::mock_full([("a", 1, 100, 0, FileType::file())], false);
+        let new = StatSnapshot::mock_full([("b", 1, 200, 0, FileType::file())], false);
         check_diff!(old, new, [Change::rename("a", "b", false)]);
 
-        let old = StatCheckpoint::mock_full([("a", 1, 100, 0, FileType::file())], true);
-        let new = StatCheckpoint::mock_full([("b", 1, 200, 0, FileType::file())], false);
+        let old = StatSnapshot::mock_full([("a", 1, 100, 0, FileType::file())], true);
+        let new = StatSnapshot::mock_full([("b", 1, 200, 0, FileType::file())], false);
         check_diff!(old, new, [Change::rename("a", "b", false)]);
 
-        let old = StatCheckpoint::mock_full([("a", 1, 100, 0, FileType::file())], false);
-        let new = StatCheckpoint::mock_full([("b", 1, 200, 0, FileType::file())], true);
+        let old = StatSnapshot::mock_full([("a", 1, 100, 0, FileType::file())], false);
+        let new = StatSnapshot::mock_full([("b", 1, 200, 0, FileType::file())], true);
         check_diff!(old, new, [Change::rename("a", "b", false)]);
     }
 
     // --- Tests on a real directory ---
 
-    impl TestCheckpoint for StatCheckpoint {
-        fn capture(path: impl AsRef<Path>) -> Result<Self> {
-            StatCheckpoint::capture(path)
-        }
-
-        fn diff(&self, since: &Self) -> Result<ExactDiff> {
-            self.diff(since)
-        }
-    }
-
     #[test]
     fn checkpoint_example() {
-        run_scenario::<StatCheckpoint>(
-            Scenario {
-                setup: |dir| {
-                    example_setup(dir).unwrap();
-                },
-                ops: |dir| {
-                    make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
-                },
-                // For stat checkpoint, the changes should be aggregated
-                expected_changes: vec![
-                    Change::create("some_file", FileType::file()),
-                    Change::rename("existing_file", "renamed_file", true),
-                    Change::delete("existing_dir/existing_file2", FileType::file()),
-                    Change::delete("existing_dir", FileType::dir()),
-                    Change::create("some_dir", FileType::dir()),
-                    Change::create("some_dir/new_file", FileType::file()),
-                ],
-            },
-            true,
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        example_setup(dir).unwrap();
+        let checkpoint0 = StatSnapshot::capture(path).unwrap();
+        make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
+        let checkpoint1 = StatSnapshot::capture(path).unwrap();
+        check_diff!(
+            checkpoint0,
+            checkpoint1,
+            // For stat checkpoint, the changes should be aggregated
+            [
+                Change::create("some_file", FileType::file()),
+                Change::rename("existing_file", "renamed_file", true),
+                Change::delete("existing_dir/existing_file2", FileType::file()),
+                Change::delete("existing_dir", FileType::dir()),
+                Change::create("some_dir", FileType::dir()),
+                Change::create("some_dir/new_file", FileType::file()),
+            ],
+            true
         );
+
+        // Nothing changes without any operations
+        let checkpoint2 = StatSnapshot::capture(path).unwrap();
+        check_diff!(checkpoint1, checkpoint2, []);
     }
 
     #[test]
@@ -717,9 +681,9 @@ mod tests {
         let root = TestDir::new();
         let (dir, path) = (root.dir(), root.path());
         example_setup(dir).unwrap();
-        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
+        let checkpoint0 = StatSnapshot::capture(path).unwrap();
         make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
-        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
+        let checkpoint1 = StatSnapshot::capture(path).unwrap();
 
         let iter = checkpoint0.diff(&checkpoint1).unwrap();
         let expected = collect_changes(iter);
@@ -742,10 +706,10 @@ mod tests {
         let root = TestDir::new();
         let (dir, path) = (root.dir(), root.path());
         create_file(dir, "a").unwrap();
-        create_hard_link(dir, "a", "b").unwrap();
-        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
-        rename_file(dir, "b", "c").unwrap();
-        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
+        dir.hard_link("a", dir, "b").unwrap();
+        let checkpoint0 = StatSnapshot::capture(path).unwrap();
+        dir.rename("b", dir, "c").unwrap();
+        let checkpoint1 = StatSnapshot::capture(path).unwrap();
         check_diff!(checkpoint0, checkpoint1, [Change::rename("b", "c", false)]);
     }
 
@@ -754,12 +718,12 @@ mod tests {
         let root = TestDir::new();
         let (dir, path) = (root.dir(), root.path());
         create_file(dir, "a").unwrap();
-        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
+        let checkpoint0 = StatSnapshot::capture(path).unwrap();
         modify_file(dir, "a").unwrap();
-        copy_file(dir, "a", "a.tmp").unwrap();
-        delete_file(dir, "a").unwrap();
-        rename_file(dir, "a.tmp", "a").unwrap();
-        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
+        dir.copy("a", dir, "a.tmp").unwrap();
+        dir.remove_file("a").unwrap();
+        dir.rename("a.tmp", dir, "a").unwrap();
+        let checkpoint1 = StatSnapshot::capture(path).unwrap();
         check_diff!(checkpoint0, checkpoint1, [Change::modify("a")]);
     }
 
@@ -769,9 +733,9 @@ mod tests {
         let (dir, path) = (root.dir(), root.path());
         create_file(dir, "a").unwrap();
         create_file(dir, "b").unwrap();
-        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
-        rename_file(dir, "b", "a").unwrap();
-        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
+        let checkpoint0 = StatSnapshot::capture(path).unwrap();
+        dir.rename("b", dir, "a").unwrap();
+        let checkpoint1 = StatSnapshot::capture(path).unwrap();
         check_diff!(
             checkpoint0,
             checkpoint1,
@@ -788,9 +752,9 @@ mod tests {
         let root = TestDir::new();
         let (dir, path) = (root.dir(), root.path());
         example_setup(dir).unwrap();
-        let checkpoint0 = StatCheckpoint::capture(path).unwrap();
+        let checkpoint0 = StatSnapshot::capture(path).unwrap();
         make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
-        let checkpoint1 = StatCheckpoint::capture(path).unwrap();
+        let checkpoint1 = StatSnapshot::capture(path).unwrap();
         assert_eq!(
             checkpoint0.entries.has_birth_time,
             checkpoint1.entries.has_birth_time

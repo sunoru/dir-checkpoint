@@ -9,12 +9,11 @@ mod watcher;
 
 pub use backend::FileTypeExt;
 pub use checkpoint::Checkpoint;
-pub use diff::{Change, ChangeKind, Diff, ExactDiff};
+pub use diff::{Change, ChangeKind, Diff};
 pub use error::{Error, Result};
 pub use file_type::FileType;
-pub use format::{CheckpointKind, Encoding};
-pub use stat::StatCheckpoint;
+pub use format::Encoding;
 pub use watcher::Watcher;
 
 #[cfg(test)]
-pub mod test_utils;
+mod test_utils;

@@ -1,27 +1,55 @@
 use std::{
-    io::{BufRead, BufReader, BufWriter, Read, Write},
-    sync::Arc,
+    io::{BufReader, BufWriter, Read, Write},
+    path::Path,
 };
 
 use crate::{
-    CheckpointKind, Diff, Encoding, backend,
+    Diff, Encoding, FileType, backend,
     error::DecodeError,
-    format::{
-        EncodableCheckpoint,
-        cursor::{Reader, Writer},
-    },
+    format::cursor::{Reader, Writer},
+    stat::StatSnapshot,
 };
 
 #[derive(Debug, Clone)]
 pub struct Checkpoint {
-    pub(crate) inner: Arc<backend::CheckpointInner>,
+    pub(crate) snapshot: StatSnapshot,
+    pub(crate) cursor: Option<backend::Cursor>,
 }
 
+// Public APIs
 impl Checkpoint {
-    // `capture` is implemented in the backend modules.
+    /// Captures the current state of a directory.
+    pub fn capture(path: impl AsRef<Path>) -> crate::Result<Self> {
+        Ok(Self {
+            snapshot: StatSnapshot::capture(path)?,
+            cursor: None, // #3
+        })
+    }
 
+    /// Calculates the diff between two checkpoints.
+    ///
+    /// # Known issues
+    /// 1. The order of the changes is not guaranteed.
+    /// 2. If a file ID is reused for a different file (with the same file type), it could be
+    ///    incorrectly detected as a `Renamed`.
     pub fn diff(&self, since: Self) -> crate::Result<Diff> {
-        backend::diff(since.inner.clone(), self.inner.clone())
+        self.snapshot.diff(&since.snapshot)
+        // #3
+    }
+
+    pub fn diff_capture(&self, path: impl AsRef<Path>) -> crate::Result<(Diff, Self)> {
+        let (diff, new_snapshot) = self.snapshot.diff_capture(path)?;
+        Ok((
+            diff,
+            Self {
+                snapshot: new_snapshot,
+                cursor: None, // #3
+            },
+        ))
+    }
+
+    pub fn iter_files(&self) -> impl Iterator<Item = (&Path, &FileType)> {
+        self.snapshot.iter_files()
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -55,19 +83,6 @@ impl Checkpoint {
         let buffered_reader = BufReader::new(reader);
         let mut reader = Reader::new(buffered_reader);
         Self::decode(&mut reader)
-    }
-}
-
-impl EncodableCheckpoint for Checkpoint {
-    const KIND: CheckpointKind = CheckpointKind::Checkpoint;
-
-    fn encode_payload(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
-        writer.encode(&*self.inner)
-    }
-
-    fn decode_payload_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
-        let inner = Arc::new(reader.decode_v0()?);
-        Ok(Self { inner })
     }
 }
 

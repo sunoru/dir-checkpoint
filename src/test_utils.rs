@@ -2,26 +2,16 @@ use std::{collections::HashSet, path::Path, sync::LazyLock};
 
 use cap_std::{ambient_authority, fs::Dir};
 
-use crate::{Change, ChangeKind, Error, ExactDiff, FileType};
+use crate::{Change, ChangeKind, Error, FileType};
 
-#[derive(Debug)]
-pub struct Scenario {
-    pub setup: fn(&Dir),
-    pub ops: fn(&Dir),
-    pub expected_changes: Vec<Change>,
-}
-
-pub trait TestCheckpoint: Sized {
-    fn capture(path: impl AsRef<Path>) -> Result<Self, Error>;
-    fn diff(&self, since: &Self) -> Result<ExactDiff, Error>;
-}
-
-pub fn collect_changes(diff: impl IntoIterator<Item = Result<Change, Error>>) -> Vec<Change> {
+pub(crate) fn collect_changes(
+    diff: impl IntoIterator<Item = Result<Change, Error>>,
+) -> Vec<Change> {
     diff.into_iter().map(Result::unwrap).collect()
 }
 
 #[track_caller]
-pub fn check_changes(
+pub(crate) fn check_changes(
     changes: impl IntoIterator<Item = Change>,
     expected_changes: impl IntoIterator<Item = Change>,
     ignore_order: bool,
@@ -52,7 +42,7 @@ macro_rules! check_diff {
 pub(crate) use check_diff;
 
 #[derive(Debug)]
-pub struct TestDir {
+pub(crate) struct TestDir {
     tmp: tempfile::TempDir,
     dir: Dir,
 }
@@ -64,71 +54,31 @@ impl Default for TestDir {
 }
 
 impl TestDir {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = Dir::open_ambient_dir(tmp.path(), ambient_authority()).unwrap();
         Self { tmp, dir }
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         self.tmp.path()
     }
 
-    pub fn dir(&self) -> &Dir {
+    pub(crate) fn dir(&self) -> &Dir {
         &self.dir
     }
 }
 
-pub fn run_scenario<C: TestCheckpoint>(scenario: Scenario, instable_order: bool) {
-    let root = TestDir::new();
-    let (dir, path) = (root.dir(), root.path());
-    (scenario.setup)(dir);
-    let checkpoint0 = C::capture(path).unwrap();
-    (scenario.ops)(dir);
-    let checkpoint1 = C::capture(path).unwrap();
-    check_diff!(
-        checkpoint0,
-        checkpoint1,
-        scenario.expected_changes,
-        instable_order
-    );
-    let new_checkpoint = C::capture(path).unwrap();
-    check_diff!(checkpoint1, new_checkpoint, []);
-}
-
-pub fn create_dir(dir: &Dir, path: impl AsRef<Path>) -> std::io::Result<()> {
-    dir.create_dir_all(path)
-}
-pub fn create_file(dir: &Dir, path: impl AsRef<Path>) -> std::io::Result<()> {
+pub(crate) fn create_file(dir: &Dir, path: impl AsRef<Path>) -> std::io::Result<()> {
     dir.create(path)?;
     Ok(())
 }
-pub fn modify_file(dir: &Dir, path: impl AsRef<Path>) -> std::io::Result<()> {
+pub(crate) fn modify_file(dir: &Dir, path: impl AsRef<Path>) -> std::io::Result<()> {
     // Just write something to the file
     dir.write(path, "something")
 }
-pub fn delete_dir(dir: &Dir, path: impl AsRef<Path>) -> std::io::Result<()> {
-    dir.remove_dir_all(path)
-}
-pub fn delete_file(dir: &Dir, path: impl AsRef<Path>) -> std::io::Result<()> {
-    dir.remove_file(path)
-}
-pub fn rename_file(dir: &Dir, from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
-    dir.rename(from, dir, to)
-}
-pub fn create_hard_link(
-    dir: &Dir,
-    from: impl AsRef<Path>,
-    to: impl AsRef<Path>,
-) -> std::io::Result<()> {
-    dir.hard_link(from, dir, to)
-}
-pub fn copy_file(dir: &Dir, from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
-    dir.copy(from, dir, to)?;
-    Ok(())
-}
 
-pub fn make_changes<'a>(
+pub(crate) fn make_changes<'a>(
     dir: &Dir,
     changes: impl Iterator<Item = &'a Change>,
 ) -> std::io::Result<()> {
@@ -139,7 +89,7 @@ pub fn make_changes<'a>(
                 if file_type.is_file() {
                     create_file(dir, path)?
                 } else if file_type.is_dir() {
-                    create_dir(dir, path)?
+                    dir.create_dir_all(path)?
                 } else {
                     unimplemented!()
                 }
@@ -147,15 +97,15 @@ pub fn make_changes<'a>(
 
             ChangeKind::Deleted { file_type } => {
                 if file_type.is_file() {
-                    delete_file(dir, path)?
+                    dir.remove_file(path)?
                 } else if file_type.is_dir() {
-                    delete_dir(dir, path)?
+                    dir.remove_dir_all(path)?
                 } else {
                     unimplemented!()
                 }
             }
             ChangeKind::Renamed { from, modified } => {
-                rename_file(dir, from, path)?;
+                dir.rename(from, dir, path)?;
                 if *modified {
                     modify_file(dir, path)?
                 };
@@ -166,38 +116,15 @@ pub fn make_changes<'a>(
     Ok(())
 }
 
-#[cfg(unix)]
-impl FileType {
-    pub const fn dir() -> Self {
-        Self::from_mode(libc::S_IFDIR)
-    }
-    pub const fn file() -> Self {
-        Self::from_mode(libc::S_IFREG)
-    }
-}
-#[cfg(windows)]
-impl FileType {
-    pub const fn dir() -> Self {
-        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
-
-        Self::from_raw(FILE_ATTRIBUTE_DIRECTORY, 0)
-    }
-    pub const fn file() -> Self {
-        use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
-
-        Self::from_raw(FILE_FLAGS_AND_ATTRIBUTES(0), 0)
-    }
-}
-
-pub fn example_setup(dir: &Dir) -> std::io::Result<()> {
-    create_dir(dir, "existing_dir")?;
+pub(crate) fn example_setup(dir: &Dir) -> std::io::Result<()> {
+    dir.create_dir("existing_dir")?;
     create_file(dir, "existing_file")?;
     create_file(dir, "existing_dir/existing_file2")?;
 
     Ok(())
 }
 
-pub static EXAMPLE_CHANGES: LazyLock<[Change; 8]> = LazyLock::new(|| {
+pub(crate) static EXAMPLE_CHANGES: LazyLock<[Change; 8]> = LazyLock::new(|| {
     [
         Change::create("some_file", FileType::file()),
         Change::modify("existing_file"),

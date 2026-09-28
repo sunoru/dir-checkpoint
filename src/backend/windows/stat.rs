@@ -5,12 +5,11 @@ use cap_std::fs::Dir;
 use crate::{
     Error,
     backend::{
-        FileId,
+        FileId, RawEntry,
         scan::{ScanDir, scan_dir},
         types::DirExt,
     },
     error::Result,
-    stat::RawEntry,
 };
 
 #[derive(Debug, Clone)]
@@ -49,7 +48,7 @@ impl Iterator for ReadDirStats<'_> {
 
 impl ReadDirStats<'_> {}
 
-pub(super) fn read_dir_stats<'a>(
+pub(crate) fn read_dir_stats<'a>(
     ctx: &'a ScanContext,
     dir: &'a Dir,
     path: &'a Path,
@@ -59,7 +58,7 @@ pub(super) fn read_dir_stats<'a>(
     })
 }
 
-pub(super) fn read_root(dir: &Dir, path: &Path) -> Result<(FileId, ScanContext)> {
+pub(crate) fn read_root(dir: &Dir, path: &Path) -> Result<(FileId, ScanContext)> {
     let root_id =
         FileId::read_dir_handle(dir.raw_handle()).map_err(|e| Error::windows_io(path, e))?;
     Ok((

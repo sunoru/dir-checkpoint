@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{FileType, backend, error::Result, stat};
+use crate::{FileType, error::Result, stat};
 
 /// The kind of a change.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -25,11 +25,19 @@ pub enum ChangeKind {
 /// `path` is relative to the root directory of the checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Change {
-    pub path: PathBuf,
-    pub kind: ChangeKind,
+    pub(crate) path: PathBuf,
+    pub(crate) kind: ChangeKind,
 }
 
 impl Change {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub const fn kind(&self) -> &ChangeKind {
+        &self.kind
+    }
+
     pub(crate) fn new(path: impl AsRef<Path>, kind: ChangeKind) -> Self {
         Self {
             path: path.as_ref().to_path_buf(),
@@ -61,34 +69,20 @@ impl Change {
 }
 
 #[derive(Debug, Clone)]
-pub struct ExactDiff(pub(crate) ExactDiffInner);
+pub struct Diff(pub(crate) DiffInner);
 
 #[derive(Debug, Clone)]
-pub(crate) enum ExactDiffInner {
+pub(crate) enum DiffInner {
     Stat(stat::DiffIter),
-    // Platform dependent diff
-    Platform(backend::DiffIter),
+    // #3
 }
 
-impl Iterator for ExactDiff {
+impl Iterator for Diff {
     type Item = Result<Change>;
 
     fn next(&mut self) -> Option<Self::Item> {
         match &mut self.0 {
-            ExactDiffInner::Stat(iter) => iter.next(),
-            ExactDiffInner::Platform(iter) => iter.next(),
+            DiffInner::Stat(iter) => iter.next(),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum UnknownReason {
-    JournalIdMismatch,
-    JournalTruncated,
-}
-
-#[derive(Debug)]
-pub enum Diff {
-    Exact(Box<ExactDiff>),
-    Unknown { reason: UnknownReason },
 }
