@@ -86,4 +86,40 @@ impl Checkpoint {
     }
 }
 
-// TODO: tests
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::{
+        Change, Error,
+        test_utils::{TestDir, check_changes, collect_changes, create_file},
+    };
+
+    #[test]
+    fn capture_since() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        // Empty, so that nothing is racy
+        let since = Checkpoint::capture(path).unwrap().to_bytes();
+        let since = Checkpoint::from_bytes(&since).unwrap();
+        create_file(dir, "a").unwrap();
+        let (checkpoint, diff) = Checkpoint::capture_since(path, &since).unwrap();
+        check_changes(
+            collect_changes(diff),
+            [Change::create("a", FileType::file())],
+            false,
+        );
+        let paths: Vec<_> = checkpoint.iter_files().map(|(path, _)| path).collect();
+        assert_eq!(paths, [Path::new("a")]);
+    }
+
+    #[test]
+    fn root_mismatch() {
+        let (a, b) = (TestDir::new(), TestDir::new());
+        let since = Checkpoint::capture(a.path()).unwrap();
+        assert!(matches!(
+            Checkpoint::capture_since(b.path(), &since),
+            Err(Error::RootMismatch)
+        ));
+    }
+}
