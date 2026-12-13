@@ -14,12 +14,14 @@ use crate::format::{
 
 pub(crate) const HEADER_SIZE: usize = 9;
 
-/// Some magic bytes to denote our checkpoint format
+/// Some magic bytes to denote our checkpoint format.
 const MAGIC: [u8; 6] = [0xDC, b'K', b'P', b'T', 0x1A, 0x0A];
 
+/// The platform where a checkpoint is constructed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Platform(u8);
 
+#[allow(missing_docs)]
 impl Platform {
     pub const LINUX: Self = Self(1);
     pub const WINDOWS: Self = Self(2);
@@ -51,9 +53,12 @@ impl Platform {
     }
 }
 
+/// The encoding type used in the (de)serialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodingKind {
+    /// Raw data without any compression.
     Raw,
+    /// Compression with zstd.
     Zstd,
 }
 
@@ -78,6 +83,7 @@ impl EncodingKind {
     }
 }
 
+/// The encoding used in the (de)serialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Encoding {
     pub(crate) kind: EncodingKind,
@@ -85,6 +91,7 @@ pub struct Encoding {
 }
 
 impl Encoding {
+    /// Raw encoding.
     pub fn raw() -> Self {
         Self {
             kind: EncodingKind::Raw,
@@ -92,6 +99,7 @@ impl Encoding {
         }
     }
 
+    /// Zstd encoding with a given compression level.
     #[cfg(feature = "zstd")]
     pub fn zstd(level: i32) -> Self {
         Self {
@@ -99,6 +107,8 @@ impl Encoding {
             compression_level: level,
         }
     }
+
+    /// Zstd encoding with the default compression level (1).
     #[cfg(feature = "zstd")]
     pub fn zstd_default() -> Self {
         const ZSTD_DEFAULT_LEVEL: i32 = 1;

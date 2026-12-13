@@ -178,9 +178,12 @@ impl FileType {
         self.raw.attrs.contains(FILE_ATTRIBUTE_DIRECTORY)
     }
 
+    /// Returns if the file type represents a directory
     pub fn is_dir(&self) -> bool {
         !self.is_symlink() && self.is_directory()
     }
+
+    /// Returns if the file type represents a regular file
     pub fn is_file(&self) -> bool {
         !self.is_symlink() && !self.is_directory()
     }
@@ -189,6 +192,7 @@ impl FileType {
         self.raw.reparse_tag == tag
     }
 
+    /// Returns if the file type represents a symlink
     pub fn is_symlink(&self) -> bool {
         self.has_tag(IO_REPARSE_TAG_SYMLINK)
             || self.has_tag(IO_REPARSE_TAG_MOUNT_POINT)
@@ -224,14 +228,25 @@ impl DecodableV0 for FileType {
     }
 }
 
+/// A trait to provide methods for extended file types.
+///
+/// Note that the methods are different on different platforms.
 pub trait FileTypeExt {
+    /// Returns if the file type represents a symlink to a directory.
     fn is_symlink_dir(&self) -> bool;
+    /// Returns if the file type represents a symlink to a regular file.
     fn is_symlink_file(&self) -> bool;
-    fn is_mount_point(&self) -> bool; // junction
+    /// Returns if the file type represents a mount point.
+    fn is_mount_point(&self) -> bool;
+    /// Returns if the file type represents a socket.
     fn is_socket(&self) -> bool;
+
     // Somehow we have these because of WSL
+    /// Returns if the file type represents a fifo pipe (on WSL).
     fn is_fifo(&self) -> bool;
+    /// Returns if the file type represents a char device (on WSL).
     fn is_char_device(&self) -> bool;
+    /// Returns if the file type represents a block device (on WSL).
     fn is_block_device(&self) -> bool;
 }
 

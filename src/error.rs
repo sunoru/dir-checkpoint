@@ -1,7 +1,11 @@
+#![expect(missing_docs)]
+// TODO: Add docstring to every error variant (#4).
+
 use std::path::{Path, PathBuf};
 
 use crate::format::header::{EncodingKind, Platform};
 
+/// Errors that are raised from the public checkpoint APIs.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -9,15 +13,6 @@ pub enum Error {
         "the checkpoints were taken on different root directories; the root may have been replaced"
     )]
     RootMismatch,
-
-    #[error("checkpoint is not supported on the current platform.")]
-    UnsupportedPlatform(Platform),
-
-    #[error("checkpoint is not supported on the current file system.")]
-    UnsupportedFileSystem,
-
-    #[error("the checkpoints are out of order")]
-    CheckpointOutofOrder,
 
     #[error("too many nested directories. limit: {limit}")]
     TooDeep { limit: usize },
@@ -30,14 +25,6 @@ pub enum Error {
         path: PathBuf,
         #[source]
         source: std::io::Error,
-    },
-
-    #[cfg(windows)]
-    #[error("failed to read {path}")]
-    WindowsIo {
-        path: PathBuf,
-        #[source]
-        source: windows::core::Error,
     },
 }
 
@@ -53,13 +40,14 @@ impl Error {
 
     #[cfg(windows)]
     pub(crate) fn windows_io(path: impl AsRef<Path>, source: windows::core::Error) -> Self {
-        Self::WindowsIo {
+        Self::Io {
             path: path.as_ref().to_path_buf(),
-            source,
+            source: source.into(),
         }
     }
 }
 
+/// Errors that are involved in encode/decode.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {

@@ -10,6 +10,7 @@ use crate::{
     stat::StatSnapshot,
 };
 
+/// A checkpoint that represents the captured state of a directory.
 #[derive(Debug, Clone)]
 pub struct Checkpoint {
     pub(crate) snapshot: StatSnapshot,
@@ -48,14 +49,17 @@ impl Checkpoint {
         // #3
     }
 
+    /// Iterates over all files stored in the checkpoint.
     pub fn iter_files(&self) -> impl Iterator<Item = (&Path, &FileType)> {
         self.snapshot.iter_files()
     }
 
+    /// Serializes the checkpoint as bytes with the default encoding (raw).
     pub fn to_bytes(&self) -> Vec<u8> {
         self.to_bytes_with(Encoding::default())
     }
 
+    /// Serializes the checkpoint as bytes with a given encoding.
     pub fn to_bytes_with(&self, encoding: Encoding) -> Vec<u8> {
         let mut writer = Writer::new(Vec::new());
         self.encode(&mut writer, encoding)
@@ -63,10 +67,12 @@ impl Checkpoint {
         writer.into_inner()
     }
 
+    /// Serializes the checkpoint into an existing `Write` object with the default encoding (raw).
     pub fn write_to(&self, writer: impl Write) -> std::io::Result<()> {
         self.write_to_with(writer, Encoding::default())
     }
 
+    /// Serializes the checkpoint into an existing `Write` object with a given encoding.
     pub fn write_to_with(&self, writer: impl Write, encoding: Encoding) -> std::io::Result<()> {
         let buffered_writer = BufWriter::new(writer);
         let mut writer = Writer::new(buffered_writer);
@@ -74,11 +80,13 @@ impl Checkpoint {
         writer.flush()
     }
 
+    /// Deserializes the given bytes into a checkpoint.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         Self::decode(&mut reader)
     }
 
+    /// Deserializes the content of a `Read` object into a checkpoint.
     pub fn from_reader(reader: impl Read) -> Result<Self, DecodeError> {
         let buffered_reader = BufReader::new(reader);
         let mut reader = Reader::new(buffered_reader);

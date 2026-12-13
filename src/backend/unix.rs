@@ -124,12 +124,18 @@ impl FileType {
     fn is(&self, mask: libc::mode_t) -> bool {
         self.raw.0 == mask
     }
+
+    /// Returns if the file type represents a directory
     pub fn is_dir(&self) -> bool {
         self.is(libc::S_IFDIR)
     }
+
+    /// Returns if the file type represents a regular file
     pub fn is_file(&self) -> bool {
         self.is(libc::S_IFREG)
     }
+
+    /// Returns if the file type represents a symlink
     pub fn is_symlink(&self) -> bool {
         self.is(libc::S_IFLNK)
     }
@@ -159,10 +165,17 @@ impl DecodableV0 for FileType {
     }
 }
 
+/// A trait to provide methods for extended file types.
+///
+/// Note that the methods are different on different platforms.
 pub trait FileTypeExt {
+    /// Returns if the file type represents a block device.
     fn is_block_device(&self) -> bool;
+    /// Returns if the file type represents a char device.
     fn is_char_device(&self) -> bool;
+    /// Returns if the file type represents a fifo pipe.
     fn is_fifo(&self) -> bool;
+    /// Returns if the file type represents a socket.
     fn is_socket(&self) -> bool;
 }
 

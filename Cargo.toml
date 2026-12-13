@@ -36,7 +36,7 @@ zstd = ["dep:zstd"]
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 unused_qualifications = "warn"
-# missing_docs = "warn"
+missing_docs = "warn"
 
 rust_2018_idioms = { level = "warn", priority = -1 }
 

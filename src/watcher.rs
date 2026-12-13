@@ -1,3 +1,4 @@
+#![allow(dead_code, unreachable_pub)] // TODO: remove
 use std::path::{Path, PathBuf};
 
 use crate::{Checkpoint, diff::Diff, error::Result};

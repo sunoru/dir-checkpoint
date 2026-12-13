@@ -9,11 +9,22 @@ use crate::{FileType, error::Result, stat};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ChangeKind {
     /// The file with `file_type` is created.
-    Created { file_type: FileType },
+    Created {
+        /// The type of the created file.
+        file_type: FileType,
+    },
     /// The file with `file_type` is deleted.
-    Deleted { file_type: FileType },
+    Deleted {
+        /// The type of the deleted file.
+        file_type: FileType,
+    },
     /// The file is renamed(moved) from the `from` file.
-    Renamed { from: PathBuf, modified: bool },
+    Renamed {
+        /// Where the file is renamed(moved) from.
+        from: PathBuf,
+        /// If the content is modified.
+        modified: bool,
+    },
     /// The file is modified.
     /// For a directory this happens as long as there are any additions, deletions, or
     /// modifications to its children.
@@ -30,10 +41,12 @@ pub struct Change {
 }
 
 impl Change {
+    /// Returns the path involved in the change
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// Returns the kind of the change
     pub const fn kind(&self) -> &ChangeKind {
         &self.kind
     }
@@ -68,6 +81,7 @@ impl Change {
     }
 }
 
+/// A diff between two checkpoints
 #[derive(Debug, Clone)]
 pub struct Diff(pub(crate) DiffInner);
 
