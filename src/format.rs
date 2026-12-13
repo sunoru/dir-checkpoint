@@ -1,4 +1,7 @@
-use std::io::{BufRead, Write};
+use std::{
+    io::{BufRead, Write},
+    sync::Arc,
+};
 
 use crate::{
     Checkpoint,
@@ -7,6 +10,7 @@ use crate::{
         cursor::{Reader, Writer},
         header::{Header, write_header},
     },
+    stat::StatSnapshot,
 };
 
 pub(crate) mod cursor;
@@ -23,7 +27,7 @@ pub(crate) const CURRENT_VERSION: u8 = 0;
 
 impl Checkpoint {
     pub(crate) fn encode_payload(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
-        writer.encode(&self.snapshot)?;
+        writer.encode(self.snapshot.as_ref())?;
         writer.put(self.cursor.is_some())?;
         if let Some(_cursor) = &self.cursor {
             todo!("#3")
@@ -34,7 +38,7 @@ impl Checkpoint {
     pub(crate) fn decode_payload_v0(
         reader: &mut Reader<impl BufRead>,
     ) -> Result<Self, DecodeError> {
-        let snapshot = reader.decode_v0()?;
+        let snapshot: StatSnapshot = reader.decode_v0()?;
         let has_cursor: bool = reader.take()?;
         let cursor = if has_cursor {
             // #3
@@ -43,7 +47,10 @@ impl Checkpoint {
             None
         };
 
-        Ok(Self { snapshot, cursor })
+        Ok(Self {
+            snapshot: Arc::new(snapshot),
+            cursor,
+        })
     }
 
     pub(crate) fn encode(
@@ -163,7 +170,7 @@ mod tests {
         has_birth_time: bool,
     ) -> Checkpoint {
         Checkpoint {
-            snapshot: StatSnapshot::mock_paths(paths, has_birth_time),
+            snapshot: Arc::new(StatSnapshot::mock_paths(paths, has_birth_time)),
             cursor: None,
         }
     }
@@ -190,7 +197,7 @@ mod tests {
         assert_eq!(
             hex,
             concat!(
-                "dc4b50541a0a0001000100000000000000000000000000000000000000000000",
+                "dc4b50541a0a0001000000000000000000000000000000000000010000000000",
                 "0000000000000200000000000300646972000000000000000001000000000000",
                 "0000000000000000000000000000000000000000000000000000000000000000",
                 "0000800000030002002f61000000000000000002000000000000000000000000",

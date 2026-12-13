@@ -1,7 +1,4 @@
-use std::{
-    io::{BufRead, Write},
-    sync::Arc,
-};
+use std::io::{BufRead, Write};
 
 use crate::{
     FileType,
@@ -11,23 +8,22 @@ use crate::{
         DecodableV0, Encodable,
         cursor::{Reader, Writer},
     },
-    stat::{StatEntries, StatEntry, StatSnapshot},
+    stat::{StatEntry, StatSnapshot},
 };
 
 impl Encodable for StatSnapshot {
     fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
         // metadata
-        writer.encode(self.racy_threshold)?;
         writer.encode(self.root_id)?;
-        let has_birth_time = self.entries.has_birth_time;
-        writer.put(has_birth_time)?;
-        let entry_count = self.entries.entries.len() as u32;
+        writer.put(self.has_birth_time)?;
+        writer.encode(self.racy_threshold)?;
+        let entry_count = self.entries.len() as u32;
         writer.put(entry_count)?;
         // entries
-        for entry in &self.entries.entries {
+        for entry in &self.entries {
             writer.encode_path(&entry.path)?;
             writer.encode(entry.file_id)?;
-            if has_birth_time {
+            if self.has_birth_time {
                 writer.encode(entry.birth_time)?;
             }
             writer.encode(entry.modification_time)?;
@@ -42,9 +38,9 @@ impl Encodable for StatSnapshot {
 
 impl DecodableV0 for StatSnapshot {
     fn decode_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
-        let racy_threshold: RawTimestamp = reader.decode_v0()?;
         let root_id: FileId = reader.decode_v0()?;
         let has_birth_time: bool = reader.take()?;
+        let racy_threshold: RawTimestamp = reader.decode_v0()?;
         let entry_count: u32 = reader.take()?;
         const ENTRIES_MAX_CAP: u32 = 1_000_000;
         let mut entries = Vec::with_capacity(entry_count.min(ENTRIES_MAX_CAP) as usize);
@@ -72,12 +68,10 @@ impl DecodableV0 for StatSnapshot {
         }
 
         Ok(Self {
-            racy_threshold,
             root_id,
-            entries: Arc::new(StatEntries {
-                entries,
-                has_birth_time,
-            }),
+            has_birth_time,
+            racy_threshold,
+            entries,
         })
     }
 }
@@ -117,11 +111,12 @@ impl StatSnapshot {
             .enumerate()
             .map(|(i, path)| StatEntry::mock(path, i as u64 + 1, has_birth_time))
             .collect();
-        Self {
-            racy_threshold: RawTimestamp::mock(1),
-            root_id: FileId::mock(0),
-            entries: Arc::new(StatEntries::new(entries, has_birth_time)),
-        }
+        Self::new(
+            FileId::mock(0),
+            has_birth_time,
+            RawTimestamp::mock(1),
+            entries,
+        )
     }
 }
 
@@ -268,12 +263,10 @@ mod tests {
     fn unsorted_entries() {
         let encode_entries = |entries: Vec<StatEntry>| {
             encode(&StatSnapshot {
-                racy_threshold: RawTimestamp::mock(1),
                 root_id: FileId::mock(0),
-                entries: Arc::new(StatEntries {
-                    entries,
-                    has_birth_time: true,
-                }),
+                has_birth_time: true,
+                racy_threshold: RawTimestamp::mock(1),
+                entries,
             })
         };
         let entry = |path: &str, id: u64| StatEntry::mock(path, id, true);

@@ -83,20 +83,18 @@ impl Change {
 
 /// A diff between two checkpoints
 #[derive(Debug, Clone)]
-pub struct Diff(pub(crate) DiffInner);
+pub struct Diff(stat::DiffIter);
 
-#[derive(Debug, Clone)]
-pub(crate) enum DiffInner {
-    Stat(stat::DiffIter),
-    // #3
+impl Diff {
+    pub(crate) fn new(iter: stat::DiffIter) -> Self {
+        Self(iter)
+    }
 }
 
 impl Iterator for Diff {
     type Item = Result<Change>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match &mut self.0 {
-            DiffInner::Stat(iter) => iter.next(),
-        }
+        self.0.next()
     }
 }

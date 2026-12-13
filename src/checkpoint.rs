@@ -1,6 +1,7 @@
 use std::{
     io::{BufReader, BufWriter, Read, Write},
     path::Path,
+    sync::Arc,
 };
 
 use crate::{
@@ -13,7 +14,7 @@ use crate::{
 /// A checkpoint that represents the captured state of a directory.
 #[derive(Debug, Clone)]
 pub struct Checkpoint {
-    pub(crate) snapshot: StatSnapshot,
+    pub(crate) snapshot: Arc<StatSnapshot>,
     pub(crate) cursor: Option<backend::Cursor>,
 }
 
@@ -22,7 +23,7 @@ impl Checkpoint {
     /// Captures the current state of a directory.
     pub fn capture(path: impl AsRef<Path>) -> crate::Result<Self> {
         Ok(Self {
-            snapshot: StatSnapshot::capture(path)?,
+            snapshot: Arc::new(StatSnapshot::capture(path)?),
             cursor: None, // #3
         })
     }
@@ -45,7 +46,7 @@ impl Checkpoint {
     /// 3. Entries modified within ~2s before `since` was captured are always reported as modified,
     ///    since a change right after the capture may not alter their mtime or size.
     pub fn diff(&self, since: &Self) -> crate::Result<Diff> {
-        self.snapshot.diff(&since.snapshot)
+        StatSnapshot::diff(since.snapshot.clone(), self.snapshot.clone())
         // #3
     }
 

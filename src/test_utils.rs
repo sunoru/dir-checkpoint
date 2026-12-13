@@ -31,7 +31,9 @@ pub(crate) fn check_changes(
 
 macro_rules! check_diff {
     ($old:expr, $new:expr, $expected:expr, $ignore_order:expr) => {
-        let changes = collect_changes($new.diff(&$old).unwrap());
+        let changes = collect_changes(
+            StatSnapshot::diff(std::sync::Arc::from($old), std::sync::Arc::from($new)).unwrap(),
+        );
         check_changes(changes, $expected, $ignore_order);
     };
 

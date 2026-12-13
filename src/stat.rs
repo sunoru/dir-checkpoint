@@ -15,7 +15,6 @@ use cap_std::{ambient_authority, fs::Dir};
 use crate::{
     Change, Diff, Error, FileType,
     backend::{self, FileId, RawEntry, RawTimestamp, ScanContext},
-    diff::DiffInner,
     error::Result,
     format::path::path_ord,
 };
@@ -94,25 +93,6 @@ pub(crate) struct StatEntry {
     pub file_type: FileType,
 }
 
-#[derive(Debug, Clone)]
-#[cfg_attr(test, derive(Eq, PartialEq))]
-struct StatEntries {
-    /// Entries are sorted by path
-    entries: Vec<StatEntry>,
-    has_birth_time: bool,
-}
-
-impl StatEntries {
-    fn new(mut entries: Vec<StatEntry>, has_birth_time: bool) -> Self {
-        // We use byte order instead of path order to sort the entries.
-        entries.sort_by(|a, b| path_ord(&a.path, &b.path));
-        Self {
-            entries,
-            has_birth_time,
-        }
-    }
-}
-
 /// How far before the start of a scan a timestamp still counts as racy.
 ///
 /// "Racy clean" comes from the concept in git, which is used to account for the possibility that
@@ -121,13 +101,15 @@ impl StatEntries {
 /// 2s is chosen since it's the largest common tick size (mtime on FAT/exFAT).
 pub(crate) const RACY_MARGIN: Duration = Duration::from_secs(2);
 
-/// A checkpoint of the state of a directory based on the stat information.
+/// The stat part of a checkpoint.
 #[derive(Debug, Clone)]
 #[cfg_attr(test, derive(Eq, PartialEq))]
 pub(crate) struct StatSnapshot {
-    racy_threshold: RawTimestamp,
     root_id: FileId,
-    entries: Arc<StatEntries>,
+    has_birth_time: bool,
+    racy_threshold: RawTimestamp,
+    /// Entries are sorted by path
+    entries: Vec<StatEntry>,
 }
 
 impl StatSnapshot {
@@ -135,10 +117,20 @@ impl StatSnapshot {
         Self::capture_inner(path, (SystemTime::now() - RACY_MARGIN).into())
     }
 
-    // Only used in tests
-    #[cfg(test)]
-    pub(crate) fn capture_without_racy(path: impl AsRef<Path>) -> Result<Self> {
-        Self::capture_inner(path, RawTimestamp::mock(i64::MAX))
+    fn new(
+        root_id: FileId,
+        has_birth_time: bool,
+        racy_threshold: RawTimestamp,
+        mut entries: Vec<StatEntry>,
+    ) -> Self {
+        // We use byte order instead of path order to sort the entries.
+        entries.sort_by(|a, b| path_ord(&a.path, &b.path));
+        Self {
+            root_id,
+            has_birth_time,
+            racy_threshold,
+            entries,
+        }
     }
 
     fn capture_inner(path: impl AsRef<Path>, racy_threshold: RawTimestamp) -> Result<Self> {
@@ -147,30 +139,29 @@ impl StatSnapshot {
             entries.push(entry);
             Ok(())
         })?;
-        Ok(Self {
-            racy_threshold,
-            root_id,
-            entries: Arc::new(StatEntries::new(entries, has_birth_time)),
-        })
+        Ok(Self::new(root_id, has_birth_time, racy_threshold, entries))
     }
 
-    pub(crate) fn diff(&self, since: &Self) -> Result<Diff> {
-        if self.root_id != since.root_id {
+    pub(crate) fn diff(since: Arc<Self>, current: Arc<Self>) -> Result<Diff> {
+        if current.root_id != since.root_id {
             return Err(Error::RootMismatch);
         }
-        let iter = DiffIter::new(
-            since.entries.clone(),
-            self.entries.clone(),
-            since.racy_threshold,
-        );
-        Ok(Diff(DiffInner::Stat(iter)))
+        let iter = DiffIter::new(since, current);
+        Ok(Diff::new(iter))
     }
 
     pub(crate) fn iter_files(&self) -> impl Iterator<Item = (&Path, &FileType)> {
         self.entries
-            .entries
             .iter()
             .map(|entry| (entry.path.as_ref(), &entry.file_type))
+    }
+}
+
+#[cfg(test)]
+impl StatSnapshot {
+    // Only used in tests
+    pub(crate) fn capture_without_racy(path: impl AsRef<Path>) -> Result<Self> {
+        Self::capture_inner(path, RawTimestamp::mock(i64::MAX))
     }
 }
 
@@ -200,11 +191,10 @@ type FileKey = (FileId, FileType, RawTimestamp);
 
 #[derive(Debug, Clone)]
 pub(crate) struct DiffIter {
-    old: Arc<StatEntries>,
-    new: Arc<StatEntries>,
+    old: Arc<StatSnapshot>,
+    new: Arc<StatSnapshot>,
     // true only when both sides have birth time
     use_birth_time: bool,
-    racy_threshold: RawTimestamp,
     new_by_file_id: HashMap<FileKey, SmallVec<[usize; 1]>>,
     // i, maybe_replaced_by_j_unmatched if there is one in new that has the same path
     old_unmatched: Vec<(usize, Option<usize>)>,
@@ -259,13 +249,12 @@ impl Iterator for DiffIter {
 }
 
 impl DiffIter {
-    fn new(old: Arc<StatEntries>, new: Arc<StatEntries>, racy_threshold: RawTimestamp) -> Self {
+    fn new(old: Arc<StatSnapshot>, new: Arc<StatSnapshot>) -> Self {
         let use_birth_time = old.has_birth_time && new.has_birth_time;
         Self {
             old,
             new,
             use_birth_time,
-            racy_threshold,
             state: DiffIterState::MatchByPath { i: 0, j: 0 },
             new_by_file_id: HashMap::new(),
             old_unmatched: Vec::new(),
@@ -309,9 +298,10 @@ impl DiffIter {
     ) -> bool {
         old.modification_time != new.modification_time
             || (!old.file_type.is_dir() && old.size != new.size)
-            || old.modification_time >= self.racy_threshold
+            || old.modification_time >= self.old.racy_threshold
             || (compare_change_time
-                && (old.change_time != new.change_time || old.change_time >= self.racy_threshold))
+                && (old.change_time != new.change_time
+                    || old.change_time >= self.old.racy_threshold))
     }
 
     // returns (next_i, next_j, change)
@@ -510,24 +500,22 @@ mod tests {
             rows: impl IntoIterator<Item = (&'static str, u64, i64, u64, FileType)>,
             has_birth_time: bool,
         ) -> Self {
-            Self {
-                racy_threshold: RawTimestamp::mock(1),
-                root_id: FileId::mock(0),
-                entries: Arc::new(StatEntries::new(
-                    rows.into_iter()
-                        .map(|(path, file_id, birth_time, size, file_type)| StatEntry {
-                            path: PathBuf::from(path),
-                            file_id: FileId::mock(file_id),
-                            birth_time: RawTimestamp::mock(birth_time),
-                            modification_time: RawTimestamp::mock(0),
-                            change_time: RawTimestamp::mock(0),
-                            size,
-                            file_type,
-                        })
-                        .collect(),
-                    has_birth_time,
-                )),
-            }
+            Self::new(
+                FileId::mock(0),
+                has_birth_time,
+                RawTimestamp::mock(1),
+                rows.into_iter()
+                    .map(|(path, file_id, birth_time, size, file_type)| StatEntry {
+                        path: PathBuf::from(path),
+                        file_id: FileId::mock(file_id),
+                        birth_time: RawTimestamp::mock(birth_time),
+                        modification_time: RawTimestamp::mock(0),
+                        change_time: RawTimestamp::mock(0),
+                        size,
+                        file_type,
+                    })
+                    .collect(),
+            )
         }
         fn mock(rows: impl IntoIterator<Item = (&'static str, u64, u64)>) -> Self {
             Self::mock_full(
@@ -701,7 +689,7 @@ mod tests {
         let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
         check_diff!(
             checkpoint0,
-            checkpoint1,
+            checkpoint1.clone(),
             // For stat checkpoint, the changes should be aggregated
             [
                 Change::create("some_file", FileType::file()),
@@ -724,16 +712,16 @@ mod tests {
         let root = TestDir::new();
         let (dir, path) = (root.dir(), root.path());
         example_setup(dir).unwrap();
-        let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
+        let checkpoint0 = Arc::from(StatSnapshot::capture_without_racy(path).unwrap());
         make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
-        let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
+        let checkpoint1 = Arc::from(StatSnapshot::capture_without_racy(path).unwrap());
 
-        let iter = checkpoint0.diff(&checkpoint1).unwrap();
+        let iter = StatSnapshot::diff(checkpoint0.clone(), checkpoint1.clone()).unwrap();
         let expected = collect_changes(iter);
         assert!(!expected.is_empty());
 
         for i in 0..expected.len() {
-            let mut iter = checkpoint0.diff(&checkpoint1).unwrap();
+            let mut iter = StatSnapshot::diff(checkpoint0.clone(), checkpoint1.clone()).unwrap();
             let head = collect_changes((&mut iter).take(i));
             assert_eq!(head.len(), i);
             let tail = collect_changes(iter.clone());
@@ -754,9 +742,11 @@ mod tests {
         dir.rename("b", dir, "c").unwrap();
         let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
         // The ctime of `a` could be changed too, so there might be a false alarm of `Modified("a")`
-        let changes = collect_changes(checkpoint1.diff(&checkpoint0).unwrap())
-            .into_iter()
-            .filter(|c| c != &Change::modify("a"));
+        let changes = collect_changes(
+            StatSnapshot::diff(Arc::new(checkpoint0), Arc::new(checkpoint1)).unwrap(),
+        )
+        .into_iter()
+        .filter(|c| c != &Change::modify("a"));
         check_changes(changes, [Change::rename("b", "c", false)], false);
     }
 
@@ -802,14 +792,10 @@ mod tests {
         let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
         make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
         let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
-        assert_eq!(
-            checkpoint0.entries.has_birth_time,
-            checkpoint1.entries.has_birth_time
-        );
-        if checkpoint0.entries.has_birth_time {
+        assert_eq!(checkpoint0.has_birth_time, checkpoint1.has_birth_time);
+        if checkpoint0.has_birth_time {
             assert!(
                 checkpoint0
-                    .entries
                     .entries
                     .iter()
                     .any(|e| e.birth_time != RawTimestamp::UNKNOWN),
@@ -825,7 +811,7 @@ mod tests {
         // mtime of mock entries is 0
         let mut old = StatSnapshot::mock([("a", 1, 0), ("b", 2, 0)]);
         let new = StatSnapshot::mock([("a", 1, 0), ("c", 2, 0)]);
-        check_diff!(old, new, [Change::rename("b", "c", false)]);
+        check_diff!(old.clone(), new.clone(), [Change::rename("b", "c", false)]);
         old.racy_threshold = RawTimestamp::mock(0);
         check_diff!(
             old,
@@ -848,12 +834,9 @@ mod tests {
             .unwrap();
         let checkpoint0 = StatSnapshot::capture(path).unwrap();
         // `From<SystemTime>` agrees with the backend
-        assert_eq!(
-            checkpoint0.entries.entries[0].modification_time,
-            mtime.into()
-        );
+        assert_eq!(checkpoint0.entries[0].modification_time, mtime.into());
         let checkpoint1 = StatSnapshot::capture(path).unwrap();
-        check_diff!(checkpoint0, checkpoint1, [Change::modify("a")]);
+        check_diff!(checkpoint0, checkpoint1.clone(), [Change::modify("a")]);
 
         // ctime can't be set, so use a threshold later than all timestamps instead
         let threshold = mtime + Duration::from_secs(1);
@@ -867,7 +850,7 @@ mod tests {
     fn change_time_mock() {
         let old = StatSnapshot::mock([("a", 1, 0), ("b", 2, 0)]);
         let mut new = StatSnapshot::mock([("a", 1, 0), ("c", 2, 0)]);
-        for entry in &mut Arc::get_mut(&mut new.entries).unwrap().entries {
+        for entry in &mut new.entries {
             entry.change_time = RawTimestamp::mock(1);
         }
         // ctime is ignored for renaming
@@ -899,7 +882,7 @@ mod tests {
             .set_modified(mtime)
             .unwrap();
         let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
-        let mtime_of = |c: &StatSnapshot| c.entries.entries[0].modification_time;
+        let mtime_of = |c: &StatSnapshot| c.entries[0].modification_time;
         assert_eq!(mtime_of(&checkpoint0), mtime_of(&checkpoint1));
         check_diff!(checkpoint0, checkpoint1, [Change::modify("a")]);
     }
