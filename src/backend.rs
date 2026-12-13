@@ -11,8 +11,9 @@ pub(crate) struct Cursor;
 pub(crate) struct RawEntry {
     pub(crate) file_name: OsString,
     pub(crate) file_id: FileId,
-    pub(crate) modification_time: RawTimestamp,
     pub(crate) birth_time: RawTimestamp,
+    pub(crate) modification_time: RawTimestamp,
+    pub(crate) change_time: RawTimestamp,
     pub(crate) size: u64,
     pub(crate) file_type: FileType,
 }

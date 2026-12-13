@@ -31,6 +31,7 @@ impl Encodable for StatSnapshot {
                 writer.encode(entry.birth_time)?;
             }
             writer.encode(entry.modification_time)?;
+            writer.encode(entry.change_time)?;
             writer.put(entry.size)?;
             writer.encode(entry.file_type)?;
         }
@@ -56,6 +57,7 @@ impl DecodableV0 for StatSnapshot {
                 RawTimestamp::UNKNOWN
             };
             let modification_time: RawTimestamp = reader.decode_v0()?;
+            let change_time: RawTimestamp = reader.decode_v0()?;
             let size: u64 = reader.take()?;
             let file_type: FileType = reader.decode_v0()?;
             entries.push(StatEntry {
@@ -63,6 +65,7 @@ impl DecodableV0 for StatSnapshot {
                 file_id,
                 birth_time,
                 modification_time,
+                change_time,
                 size,
                 file_type,
             });
@@ -95,6 +98,7 @@ impl StatEntry {
                 RawTimestamp::UNKNOWN
             },
             modification_time: RawTimestamp::mock(0),
+            change_time: RawTimestamp::mock(0),
             size: 0,
             file_type: FileType::file(),
         }

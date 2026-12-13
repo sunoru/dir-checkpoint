@@ -200,14 +200,19 @@ impl FileInfo {
         }
     }
 
+    pub(crate) fn birth_time(&self) -> RawTimestamp {
+        // SAFETY: see ^1.
+        unsafe { RawTimestamp((&raw const (*self.info).CreationTime).read_unaligned()) }
+    }
+
     pub(crate) fn modification_time(&self) -> RawTimestamp {
         // SAFETY: see ^1.
         unsafe { RawTimestamp((&raw const (*self.info).LastWriteTime).read_unaligned()) }
     }
 
-    pub(crate) fn birth_time(&self) -> RawTimestamp {
+    pub(crate) fn change_time(&self) -> RawTimestamp {
         // SAFETY: see ^1.
-        unsafe { RawTimestamp((&raw const (*self.info).CreationTime).read_unaligned()) }
+        unsafe { RawTimestamp((&raw const (*self.info).ChangeTime).read_unaligned()) }
     }
 
     pub(crate) fn size(&self) -> u64 {

@@ -75,8 +75,9 @@ mod linux {
 
     const STATX_MASK: StatxFlags = StatxFlags::TYPE
         .union(StatxFlags::SIZE)
-        .union(StatxFlags::MTIME)
         .union(StatxFlags::BTIME)
+        .union(StatxFlags::MTIME)
+        .union(StatxFlags::CTIME)
         .union(StatxFlags::INO);
 
     pub(super) fn statx_entry(fd: BorrowedFd<'_>, file_name: OsString) -> Result<RawEntry> {
@@ -90,8 +91,9 @@ mod linux {
         Ok(RawEntry {
             file_name,
             file_id: FileId::from_statx(&st),
-            modification_time: RawTimestamp::from_statx_timestamp(&st.stx_mtime),
             birth_time,
+            modification_time: RawTimestamp::from_statx_timestamp(&st.stx_mtime),
+            change_time: RawTimestamp::from_statx_timestamp(&st.stx_ctime),
             size: st.stx_size,
             file_type: FileType::from_mode(st.stx_mode as libc::mode_t),
         })
@@ -200,11 +202,15 @@ fn stat_entry(fd: BorrowedFd<'_>, file_name: OsString) -> Result<RawEntry> {
     Ok(RawEntry {
         file_name,
         file_id: FileId::from_stat(&st),
+        birth_time,
         modification_time: RawTimestamp {
             seconds: st.st_mtime as i64,
             nanoseconds: st.st_mtime_nsec as u32,
         },
-        birth_time,
+        change_time: RawTimestamp {
+            seconds: st.st_ctime as i64,
+            nanoseconds: st.st_ctime_nsec as u32,
+        },
         size: st.st_size as u64,
         file_type: FileType::from_mode(st.st_mode as libc::mode_t),
     })

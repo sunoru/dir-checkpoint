@@ -38,8 +38,9 @@ impl Iterator for ReadDirStats<'_> {
         Some(self.scan.next()?.map(|info| RawEntry {
             file_name: info.file_name(),
             file_id: info.file_id(),
-            modification_time: info.modification_time(),
             birth_time: info.birth_time(),
+            modification_time: info.modification_time(),
+            change_time: info.change_time(),
             size: info.size(),
             file_type: info.file_type(),
         }))

@@ -40,8 +40,9 @@ fn scan(
         let RawEntry {
             file_name,
             file_id,
-            modification_time,
             birth_time,
+            modification_time,
+            change_time,
             size,
             file_type,
         } = entry?;
@@ -51,8 +52,9 @@ fn scan(
             cb(StatEntry {
                 path: path.clone(),
                 file_id,
-                modification_time,
                 birth_time,
+                modification_time,
+                change_time,
                 size,
                 file_type,
             })?;
@@ -62,8 +64,9 @@ fn scan(
             cb(StatEntry {
                 path,
                 file_id,
-                modification_time,
                 birth_time,
+                modification_time,
+                change_time,
                 size,
                 file_type,
             })?;
@@ -84,18 +87,11 @@ fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<(FileId, bool)>
 pub(crate) struct StatEntry {
     pub path: PathBuf,
     pub file_id: FileId,
-    pub modification_time: RawTimestamp,
     pub birth_time: RawTimestamp,
+    pub modification_time: RawTimestamp,
+    pub change_time: RawTimestamp,
     pub size: u64,
     pub file_type: FileType,
-}
-
-impl StatEntry {
-    fn is_same_file(&self, other: &Self, use_birth_time: bool) -> bool {
-        self.file_id == other.file_id
-            && self.file_type == other.file_type
-            && (!use_birth_time || self.birth_time == other.birth_time)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -288,6 +284,12 @@ impl DiffIter {
         (entry.file_id, entry.file_type, birth_time)
     }
 
+    fn is_same_entry(&self, old: &StatEntry, new: &StatEntry) -> bool {
+        old.file_id == new.file_id
+            && old.file_type == new.file_type
+            && (!self.use_birth_time || old.birth_time == new.birth_time)
+    }
+
     /// Whether the content of the entry has changed.
     ///
     /// The mtime alone is not enough since the system clock has a coarser granularity than the
@@ -297,10 +299,19 @@ impl DiffIter {
     ///
     /// If a change doesn't affect the size and is in one tick, the racy threshold will be used to
     /// detect it. It will also have some false alarms.
-    fn is_entry_modified(&self, old: &StatEntry, new: &StatEntry) -> bool {
+    ///
+    /// When `compare_change_time` is true, `change_time` will also be used.
+    fn is_entry_modified(
+        &self,
+        old: &StatEntry,
+        new: &StatEntry,
+        compare_change_time: bool,
+    ) -> bool {
         old.modification_time != new.modification_time
             || (!old.file_type.is_dir() && old.size != new.size)
             || old.modification_time >= self.racy_threshold
+            || (compare_change_time
+                && (old.change_time != new.change_time || old.change_time >= self.racy_threshold))
     }
 
     // returns (next_i, next_j, change)
@@ -335,11 +346,11 @@ impl DiffIter {
                     self.new_unmatched.push((j, None));
                     j += 1;
                 }
-                Ordering::Equal if old_entry.is_same_file(new_entry, self.use_birth_time) => {
+                Ordering::Equal if self.is_same_entry(old_entry, new_entry) => {
                     // Same file. Just check if it's modified
                     i += 1;
                     j += 1;
-                    if self.is_entry_modified(old_entry, new_entry) {
+                    if self.is_entry_modified(old_entry, new_entry, true) {
                         return Some((i, j, Change::modify(&old_entry.path)));
                     }
                 }
@@ -390,7 +401,8 @@ impl DiffIter {
                     Change::rename(
                         &entry.path,
                         &new_entry.path,
-                        self.is_entry_modified(entry, new_entry),
+                        // For renaming, we shouldn't use ctime to check if its content is modified
+                        self.is_entry_modified(entry, new_entry, false),
                     ),
                 ));
             } else if maybe_replaced_by_j_unmatched.is_none() {
@@ -508,6 +520,7 @@ mod tests {
                             file_id: FileId::mock(file_id),
                             birth_time: RawTimestamp::mock(birth_time),
                             modification_time: RawTimestamp::mock(0),
+                            change_time: RawTimestamp::mock(0),
                             size,
                             file_type,
                         })
@@ -740,7 +753,11 @@ mod tests {
         let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
         dir.rename("b", dir, "c").unwrap();
         let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
-        check_diff!(checkpoint0, checkpoint1, [Change::rename("b", "c", false)]);
+        // The ctime of `a` could be changed too, so there might be a false alarm of `Modified("a")`
+        let changes = collect_changes(checkpoint1.diff(&checkpoint0).unwrap())
+            .into_iter()
+            .filter(|c| c != &Change::modify("a"));
+        check_changes(changes, [Change::rename("b", "c", false)], false);
     }
 
     #[test]
@@ -822,24 +839,68 @@ mod tests {
         let root = TestDir::new();
         let (dir, path) = (root.dir(), root.path());
         create_file(dir, "a").unwrap();
-        let file = std::fs::File::options()
+        let mtime = SystemTime::now() + Duration::from_secs(3600);
+        std::fs::File::options()
             .write(true)
             .open(path.join("a"))
+            .unwrap()
+            .set_modified(mtime)
             .unwrap();
-        let hour = Duration::from_secs(3600);
-        for (mtime, expected) in [
-            (SystemTime::now() + hour, vec![Change::modify("a")]),
-            (SystemTime::now() - hour, vec![]),
-        ] {
-            file.set_modified(mtime).unwrap();
-            let checkpoint0 = StatSnapshot::capture(path).unwrap();
-            let checkpoint1 = StatSnapshot::capture(path).unwrap();
-            check_diff!(checkpoint0, checkpoint1, expected);
-            // `From<SystemTime>` agrees with the backend
-            assert_eq!(
-                checkpoint0.entries.entries[0].modification_time,
-                mtime.into()
-            );
+        let checkpoint0 = StatSnapshot::capture(path).unwrap();
+        // `From<SystemTime>` agrees with the backend
+        assert_eq!(
+            checkpoint0.entries.entries[0].modification_time,
+            mtime.into()
+        );
+        let checkpoint1 = StatSnapshot::capture(path).unwrap();
+        check_diff!(checkpoint0, checkpoint1, [Change::modify("a")]);
+
+        // ctime can't be set, so use a threshold later than all timestamps instead
+        let threshold = mtime + Duration::from_secs(1);
+        let checkpoint0 = StatSnapshot::capture_inner(path, threshold.into()).unwrap();
+        check_diff!(checkpoint0, checkpoint1, []);
+    }
+
+    // --- Change time ---
+
+    #[test]
+    fn change_time_mock() {
+        let old = StatSnapshot::mock([("a", 1, 0), ("b", 2, 0)]);
+        let mut new = StatSnapshot::mock([("a", 1, 0), ("c", 2, 0)]);
+        for entry in &mut Arc::get_mut(&mut new.entries).unwrap().entries {
+            entry.change_time = RawTimestamp::mock(1);
         }
+        // ctime is ignored for renaming
+        check_diff!(
+            old,
+            new,
+            [Change::modify("a"), Change::rename("b", "c", false)]
+        );
+    }
+
+    /// Like `cp -p`: same size and mtime, only ctime changes.
+    #[test]
+    fn change_time_real_dir() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        dir.write("a", "aaaa").unwrap();
+        let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
+        // Move past the timestamp granularity
+        std::thread::sleep(Duration::from_millis(50));
+        let mtime = std::fs::metadata(path.join("a"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        dir.write("a", "bbbb").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path.join("a"))
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
+        let mtime_of = |c: &StatSnapshot| c.entries.entries[0].modification_time;
+        assert_eq!(mtime_of(&checkpoint0), mtime_of(&checkpoint1));
+        check_diff!(checkpoint0, checkpoint1, [Change::modify("a")]);
     }
 }
