@@ -26,6 +26,15 @@ impl Checkpoint {
         })
     }
 
+    /// Captures the current state of a directory and calculates the diff from a previously captured
+    /// checkpoint.
+    pub fn capture_since(path: impl AsRef<Path>, since: &Self) -> crate::Result<(Self, Diff)> {
+        // #3
+        let new_checkpoint = Self::capture(path)?;
+        let diff = new_checkpoint.diff(since)?;
+        Ok((new_checkpoint, diff))
+    }
+
     /// Calculates the diff between two checkpoints.
     ///
     /// # Known issues
@@ -37,15 +46,6 @@ impl Checkpoint {
     pub fn diff(&self, since: &Self) -> crate::Result<Diff> {
         self.snapshot.diff(&since.snapshot)
         // #3
-    }
-
-    /// Updates the current checkpoint in place and returns the diff.
-    pub fn update(&mut self, path: impl AsRef<Path>) -> crate::Result<Diff> {
-        let new_snapshot = StatSnapshot::capture(path)?;
-        let diff = new_snapshot.diff(&self.snapshot)?;
-        self.snapshot = new_snapshot;
-        // #3
-        Ok(diff)
     }
 
     pub fn iter_files(&self) -> impl Iterator<Item = (&Path, &FileType)> {
