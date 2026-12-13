@@ -7,6 +7,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, SystemTime},
 };
 
 use cap_std::{ambient_authority, fs::Dir};
@@ -90,19 +91,6 @@ pub(crate) struct StatEntry {
 }
 
 impl StatEntry {
-    /// Whether the content of the entry has changed.
-    ///
-    /// The mtime alone is not enough since the system clock has a coarser granularity than the
-    /// timestamp resolution (~15ms on Windows).
-    ///
-    /// Note that for directories, the size is not checked because it's platform-dependent.
-    ///
-    /// If a change doesn't affect the size and is in one tick, it will not be detected.
-    fn is_modified(&self, other: &Self) -> bool {
-        self.modification_time != other.modification_time
-            || (!self.file_type.is_dir() && self.size != other.size)
-    }
-
     fn is_same_file(&self, other: &Self, use_birth_time: bool) -> bool {
         self.file_id == other.file_id
             && self.file_type == other.file_type
@@ -129,22 +117,42 @@ impl StatEntries {
     }
 }
 
+/// How far before the start of a scan a timestamp still counts as racy.
+///
+/// "Racy clean" comes from the concept in git, which is used to account for the possibility that
+/// a file could be modified but unnoticed within the scan's timestamp tick.
+///
+/// 2s is chosen since it's the largest common tick size (mtime on FAT/exFAT).
+pub(crate) const RACY_MARGIN: Duration = Duration::from_secs(2);
+
 /// A checkpoint of the state of a directory based on the stat information.
 #[derive(Debug, Clone)]
 #[cfg_attr(test, derive(Eq, PartialEq))]
 pub(crate) struct StatSnapshot {
+    racy_threshold: RawTimestamp,
     root_id: FileId,
     entries: Arc<StatEntries>,
 }
 
 impl StatSnapshot {
     pub(crate) fn capture(path: impl AsRef<Path>) -> Result<Self> {
+        Self::capture_inner(path, (SystemTime::now() - RACY_MARGIN).into())
+    }
+
+    // Only used in tests
+    #[cfg(test)]
+    pub(crate) fn capture_without_racy(path: impl AsRef<Path>) -> Result<Self> {
+        Self::capture_inner(path, RawTimestamp::mock(i64::MAX))
+    }
+
+    fn capture_inner(path: impl AsRef<Path>, racy_threshold: RawTimestamp) -> Result<Self> {
         let mut entries = Vec::new();
         let (root_id, has_birth_time) = walk_dir(path.as_ref(), |entry| {
             entries.push(entry);
             Ok(())
         })?;
         Ok(Self {
+            racy_threshold,
             root_id,
             entries: Arc::new(StatEntries::new(entries, has_birth_time)),
         })
@@ -154,7 +162,11 @@ impl StatSnapshot {
         if self.root_id != since.root_id {
             return Err(Error::RootMismatch);
         }
-        let iter = DiffIter::new(since.entries.clone(), self.entries.clone());
+        let iter = DiffIter::new(
+            since.entries.clone(),
+            self.entries.clone(),
+            since.racy_threshold,
+        );
         Ok(Diff(DiffInner::Stat(iter)))
     }
 
@@ -196,6 +208,7 @@ pub(crate) struct DiffIter {
     new: Arc<StatEntries>,
     // true only when both sides have birth time
     use_birth_time: bool,
+    racy_threshold: RawTimestamp,
     new_by_file_id: HashMap<FileKey, SmallVec<[usize; 1]>>,
     // i, maybe_replaced_by_j_unmatched if there is one in new that has the same path
     old_unmatched: Vec<(usize, Option<usize>)>,
@@ -250,12 +263,13 @@ impl Iterator for DiffIter {
 }
 
 impl DiffIter {
-    fn new(old: Arc<StatEntries>, new: Arc<StatEntries>) -> Self {
+    fn new(old: Arc<StatEntries>, new: Arc<StatEntries>, racy_threshold: RawTimestamp) -> Self {
         let use_birth_time = old.has_birth_time && new.has_birth_time;
         Self {
             old,
             new,
             use_birth_time,
+            racy_threshold,
             state: DiffIterState::MatchByPath { i: 0, j: 0 },
             new_by_file_id: HashMap::new(),
             old_unmatched: Vec::new(),
@@ -272,6 +286,21 @@ impl DiffIter {
             RawTimestamp::UNKNOWN
         };
         (entry.file_id, entry.file_type, birth_time)
+    }
+
+    /// Whether the content of the entry has changed.
+    ///
+    /// The mtime alone is not enough since the system clock has a coarser granularity than the
+    /// timestamp resolution (~15ms on Windows).
+    ///
+    /// Note that for directories, the size is not checked because it's platform-dependent.
+    ///
+    /// If a change doesn't affect the size and is in one tick, the racy threshold will be used to
+    /// detect it. It will also have some false alarms.
+    fn is_entry_modified(&self, old: &StatEntry, new: &StatEntry) -> bool {
+        old.modification_time != new.modification_time
+            || (!old.file_type.is_dir() && old.size != new.size)
+            || old.modification_time >= self.racy_threshold
     }
 
     // returns (next_i, next_j, change)
@@ -310,7 +339,7 @@ impl DiffIter {
                     // Same file. Just check if it's modified
                     i += 1;
                     j += 1;
-                    if old_entry.is_modified(new_entry) {
+                    if self.is_entry_modified(old_entry, new_entry) {
                         return Some((i, j, Change::modify(&old_entry.path)));
                     }
                 }
@@ -358,7 +387,11 @@ impl DiffIter {
                 let new_entry = &self.new.entries[self.new_unmatched[j_unmatched].0];
                 return Some((
                     i_unmatched + 1,
-                    Change::rename(&entry.path, &new_entry.path, new_entry.is_modified(entry)),
+                    Change::rename(
+                        &entry.path,
+                        &new_entry.path,
+                        self.is_entry_modified(entry, new_entry),
+                    ),
                 ));
             } else if maybe_replaced_by_j_unmatched.is_none() {
                 // Old is deleted
@@ -466,6 +499,7 @@ mod tests {
             has_birth_time: bool,
         ) -> Self {
             Self {
+                racy_threshold: RawTimestamp::mock(1),
                 root_id: FileId::mock(0),
                 entries: Arc::new(StatEntries::new(
                     rows.into_iter()
@@ -649,9 +683,9 @@ mod tests {
         let root = TestDir::new();
         let (dir, path) = (root.dir(), root.path());
         example_setup(dir).unwrap();
-        let checkpoint0 = StatSnapshot::capture(path).unwrap();
+        let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
         make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
-        let checkpoint1 = StatSnapshot::capture(path).unwrap();
+        let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
         check_diff!(
             checkpoint0,
             checkpoint1,
@@ -668,7 +702,7 @@ mod tests {
         );
 
         // Nothing changes without any operations
-        let checkpoint2 = StatSnapshot::capture(path).unwrap();
+        let checkpoint2 = StatSnapshot::capture_without_racy(path).unwrap();
         check_diff!(checkpoint1, checkpoint2, []);
     }
 
@@ -677,9 +711,9 @@ mod tests {
         let root = TestDir::new();
         let (dir, path) = (root.dir(), root.path());
         example_setup(dir).unwrap();
-        let checkpoint0 = StatSnapshot::capture(path).unwrap();
+        let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
         make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
-        let checkpoint1 = StatSnapshot::capture(path).unwrap();
+        let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
 
         let iter = checkpoint0.diff(&checkpoint1).unwrap();
         let expected = collect_changes(iter);
@@ -703,9 +737,9 @@ mod tests {
         let (dir, path) = (root.dir(), root.path());
         create_file(dir, "a").unwrap();
         dir.hard_link("a", dir, "b").unwrap();
-        let checkpoint0 = StatSnapshot::capture(path).unwrap();
+        let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
         dir.rename("b", dir, "c").unwrap();
-        let checkpoint1 = StatSnapshot::capture(path).unwrap();
+        let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
         check_diff!(checkpoint0, checkpoint1, [Change::rename("b", "c", false)]);
     }
 
@@ -714,12 +748,12 @@ mod tests {
         let root = TestDir::new();
         let (dir, path) = (root.dir(), root.path());
         create_file(dir, "a").unwrap();
-        let checkpoint0 = StatSnapshot::capture(path).unwrap();
+        let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
         modify_file(dir, "a").unwrap();
         dir.copy("a", dir, "a.tmp").unwrap();
         dir.remove_file("a").unwrap();
         dir.rename("a.tmp", dir, "a").unwrap();
-        let checkpoint1 = StatSnapshot::capture(path).unwrap();
+        let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
         check_diff!(checkpoint0, checkpoint1, [Change::modify("a")]);
     }
 
@@ -729,9 +763,9 @@ mod tests {
         let (dir, path) = (root.dir(), root.path());
         create_file(dir, "a").unwrap();
         create_file(dir, "b").unwrap();
-        let checkpoint0 = StatSnapshot::capture(path).unwrap();
+        let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
         dir.rename("b", dir, "a").unwrap();
-        let checkpoint1 = StatSnapshot::capture(path).unwrap();
+        let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
         check_diff!(
             checkpoint0,
             checkpoint1,
@@ -748,9 +782,9 @@ mod tests {
         let root = TestDir::new();
         let (dir, path) = (root.dir(), root.path());
         example_setup(dir).unwrap();
-        let checkpoint0 = StatSnapshot::capture(path).unwrap();
+        let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
         make_changes(dir, EXAMPLE_CHANGES.iter()).unwrap();
-        let checkpoint1 = StatSnapshot::capture(path).unwrap();
+        let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
         assert_eq!(
             checkpoint0.entries.has_birth_time,
             checkpoint1.entries.has_birth_time
@@ -763,6 +797,48 @@ mod tests {
                     .iter()
                     .any(|e| e.birth_time != RawTimestamp::UNKNOWN),
                 "has_birth_time is set but every entry reported UNKNOWN"
+            );
+        }
+    }
+
+    // --- Racy entries ---
+
+    #[test]
+    fn racy_mock() {
+        // mtime of mock entries is 0
+        let mut old = StatSnapshot::mock([("a", 1, 0), ("b", 2, 0)]);
+        let new = StatSnapshot::mock([("a", 1, 0), ("c", 2, 0)]);
+        check_diff!(old, new, [Change::rename("b", "c", false)]);
+        old.racy_threshold = RawTimestamp::mock(0);
+        check_diff!(
+            old,
+            new,
+            [Change::modify("a"), Change::rename("b", "c", true)]
+        );
+    }
+
+    #[test]
+    fn racy_real_dir() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        create_file(dir, "a").unwrap();
+        let file = std::fs::File::options()
+            .write(true)
+            .open(path.join("a"))
+            .unwrap();
+        let hour = Duration::from_secs(3600);
+        for (mtime, expected) in [
+            (SystemTime::now() + hour, vec![Change::modify("a")]),
+            (SystemTime::now() - hour, vec![]),
+        ] {
+            file.set_modified(mtime).unwrap();
+            let checkpoint0 = StatSnapshot::capture(path).unwrap();
+            let checkpoint1 = StatSnapshot::capture(path).unwrap();
+            check_diff!(checkpoint0, checkpoint1, expected);
+            // `From<SystemTime>` agrees with the backend
+            assert_eq!(
+                checkpoint0.entries.entries[0].modification_time,
+                mtime.into()
             );
         }
     }

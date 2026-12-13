@@ -4,6 +4,7 @@ use std::{
     io::{BufRead, Write},
     mem::MaybeUninit,
     os::windows::io::AsRawHandle,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use cap_std::fs::Dir;
@@ -140,6 +141,22 @@ impl Encodable for RawTimestamp {
 impl DecodableV0 for RawTimestamp {
     fn decode_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
         Ok(Self(reader.take()?))
+    }
+}
+
+impl From<SystemTime> for RawTimestamp {
+    fn from(value: SystemTime) -> Self {
+        // The magic number is seconds from 1601-01-01 to unix epoch
+        let epoch = UNIX_EPOCH - Duration::from_secs(11644473600);
+        let duration_to_filetime =
+            move |t: Duration| t.as_secs() as i64 * 10_000_000 + t.subsec_nanos() as i64 / 100;
+        match value.duration_since(epoch) {
+            Ok(t) => Self(duration_to_filetime(t)),
+            Err(e) => {
+                let t = e.duration();
+                Self(-duration_to_filetime(t))
+            }
+        }
     }
 }
 

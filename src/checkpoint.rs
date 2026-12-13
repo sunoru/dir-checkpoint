@@ -32,6 +32,8 @@ impl Checkpoint {
     /// 1. The order of the changes is not guaranteed.
     /// 2. If a file ID is reused for a different file (with the same file type), it could be
     ///    incorrectly detected as a `Renamed`.
+    /// 3. Entries modified within ~2s before `since` was captured are always reported as modified,
+    ///    since a change right after the capture may not alter their mtime or size.
     pub fn diff(&self, since: &Self) -> crate::Result<Diff> {
         self.snapshot.diff(&since.snapshot)
         // #3

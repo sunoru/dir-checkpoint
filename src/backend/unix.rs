@@ -4,6 +4,7 @@ use std::{
     fmt::Debug,
     hash::Hash,
     io::{BufRead, Write},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
@@ -83,6 +84,33 @@ impl DecodableV0 for RawTimestamp {
             seconds,
             nanoseconds,
         })
+    }
+}
+
+impl From<SystemTime> for RawTimestamp {
+    fn from(value: SystemTime) -> Self {
+        match value.duration_since(UNIX_EPOCH) {
+            Ok(t) => Self {
+                seconds: t.as_secs() as i64,
+                nanoseconds: t.subsec_nanos(),
+            },
+            Err(e) => {
+                let t = e.duration();
+                let seconds = -(t.as_secs() as i64);
+                let nanoseconds = t.subsec_nanos();
+                if nanoseconds > 0 {
+                    Self {
+                        seconds: seconds - 1,
+                        nanoseconds: 1_000_000_000 - nanoseconds,
+                    }
+                } else {
+                    Self {
+                        seconds,
+                        nanoseconds,
+                    }
+                }
+            }
+        }
     }
 }
 

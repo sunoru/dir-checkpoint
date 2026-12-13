@@ -17,6 +17,7 @@ use crate::{
 impl Encodable for StatSnapshot {
     fn encode(&self, writer: &mut Writer<impl Write>) -> std::io::Result<()> {
         // metadata
+        writer.encode(self.racy_threshold)?;
         writer.encode(self.root_id)?;
         let has_birth_time = self.entries.has_birth_time;
         writer.put(has_birth_time)?;
@@ -40,6 +41,7 @@ impl Encodable for StatSnapshot {
 
 impl DecodableV0 for StatSnapshot {
     fn decode_v0(reader: &mut Reader<impl BufRead>) -> Result<Self, DecodeError> {
+        let racy_threshold: RawTimestamp = reader.decode_v0()?;
         let root_id: FileId = reader.decode_v0()?;
         let has_birth_time: bool = reader.take()?;
         let entry_count: u32 = reader.take()?;
@@ -67,6 +69,7 @@ impl DecodableV0 for StatSnapshot {
         }
 
         Ok(Self {
+            racy_threshold,
             root_id,
             entries: Arc::new(StatEntries {
                 entries,
@@ -111,6 +114,7 @@ impl StatSnapshot {
             .map(|(i, path)| StatEntry::mock(path, i as u64 + 1, has_birth_time))
             .collect();
         Self {
+            racy_threshold: RawTimestamp::mock(1),
             root_id: FileId::mock(0),
             entries: Arc::new(StatEntries::new(entries, has_birth_time)),
         }
@@ -176,7 +180,7 @@ mod tests {
     fn round_trip_real_dir() {
         let root = TestDir::new();
         example_setup(root.dir()).unwrap();
-        let snapshot = StatSnapshot::capture(root.path()).unwrap();
+        let snapshot = StatSnapshot::capture_without_racy(root.path()).unwrap();
         check_round_trip(&snapshot);
 
         let decoded = decode(&encode(&snapshot)).unwrap();
@@ -260,6 +264,7 @@ mod tests {
     fn unsorted_entries() {
         let encode_entries = |entries: Vec<StatEntry>| {
             encode(&StatSnapshot {
+                racy_threshold: RawTimestamp::mock(1),
                 root_id: FileId::mock(0),
                 entries: Arc::new(StatEntries {
                     entries,
