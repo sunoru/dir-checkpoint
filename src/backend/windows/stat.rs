@@ -47,8 +47,6 @@ impl Iterator for ReadDirStats<'_> {
     }
 }
 
-impl ReadDirStats<'_> {}
-
 pub(crate) fn read_dir_stats<'a>(
     ctx: &'a ScanContext,
     dir: &'a Dir,

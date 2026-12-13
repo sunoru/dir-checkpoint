@@ -1,4 +1,3 @@
-// pub(crate) mod diff;
 pub(crate) mod scan;
 pub(crate) mod stat;
 pub(crate) mod types;

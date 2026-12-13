@@ -281,9 +281,6 @@ impl DiffIter {
 
     /// Whether the content of the entry has changed.
     ///
-    /// The mtime alone is not enough since the system clock has a coarser granularity than the
-    /// timestamp resolution (~15ms on Windows).
-    ///
     /// Note that for directories, the size is not checked because it's platform-dependent.
     ///
     /// If a change doesn't affect the size and is in one tick, the racy threshold will be used to

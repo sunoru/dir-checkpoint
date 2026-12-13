@@ -44,7 +44,7 @@ impl DecodableV0 for FileId {
     }
 }
 
-/// Timestamp used for both mtime and btime
+/// Timestamp used for both btime, mtime and ctime
 ///
 /// Taken from statx, but exhaustive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

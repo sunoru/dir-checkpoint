@@ -64,11 +64,16 @@ mod linux {
             self.has_birth_time
         }
 
-        pub(crate) fn stat_entry(&self, dir: &Dir, file_name: OsString) -> Result<RawEntry> {
+        pub(crate) fn stat_entry(
+            &self,
+            dir: &Dir,
+            path: &Path,
+            file_name: OsString,
+        ) -> Result<RawEntry> {
             if self.use_statx {
-                statx_entry(dir.as_fd(), file_name)
+                statx_entry(dir.as_fd(), path, file_name)
             } else {
-                stat_entry(dir.as_fd(), file_name)
+                stat_entry(dir.as_fd(), path, file_name)
             }
         }
     }
@@ -80,9 +85,13 @@ mod linux {
         .union(StatxFlags::CTIME)
         .union(StatxFlags::INO);
 
-    pub(super) fn statx_entry(fd: BorrowedFd<'_>, file_name: OsString) -> Result<RawEntry> {
+    pub(super) fn statx_entry(
+        fd: BorrowedFd<'_>,
+        path: &Path,
+        file_name: OsString,
+    ) -> Result<RawEntry> {
         let st = statx(fd, &file_name, AtFlags::SYMLINK_NOFOLLOW, STATX_MASK)
-            .map_err(|e| Error::io(&file_name, e.into()))?;
+            .map_err(|e| Error::io(path.join(&file_name), e.into()))?;
         let birth_time = if has_btime(&st) {
             RawTimestamp::from_statx_timestamp(&st.stx_btime)
         } else {
@@ -118,10 +127,7 @@ mod linux {
             }
             Err(rustix::io::Errno::NOSYS) => {
                 let st = fstat(dir.as_fd()).map_err(|e| Error::io(path, e.into()))?;
-                let file_id = FileId {
-                    ino: st.st_ino,
-                    dev: st.st_dev,
-                };
+                let file_id = FileId::from_stat(&st);
                 Ok((
                     file_id,
                     ScanContext {
@@ -162,8 +168,13 @@ mod other {
             HAS_BIRTH_TIME
         }
 
-        pub(crate) fn stat_entry(&self, dir: &Dir, file_name: OsString) -> Result<RawEntry> {
-            stat_entry(dir.as_fd(), file_name)
+        pub(crate) fn stat_entry(
+            &self,
+            dir: &Dir,
+            path: &Path,
+            file_name: OsString,
+        ) -> Result<RawEntry> {
+            stat_entry(dir.as_fd(), path, file_name)
         }
     }
 
@@ -178,9 +189,10 @@ pub(crate) use other::{ScanContext, read_root};
 
 // Everything is cast explicitly to support all platforms
 #[allow(clippy::unnecessary_cast)]
-fn stat_entry(fd: BorrowedFd<'_>, file_name: OsString) -> Result<RawEntry> {
+/// `path` is the path of the directory, only used for error reporting.
+fn stat_entry(fd: BorrowedFd<'_>, path: &Path, file_name: OsString) -> Result<RawEntry> {
     let st = statat(fd, &file_name, AtFlags::SYMLINK_NOFOLLOW)
-        .map_err(|e| Error::io(&file_name, e.into()))?;
+        .map_err(|e| Error::io(path.join(&file_name), e.into()))?;
     #[cfg(any(
         target_vendor = "apple",
         target_os = "freebsd",
@@ -231,7 +243,7 @@ impl Iterator for ReadDirStats<'_> {
         let entry = self.iter.next()?.map_err(|e| Error::io(self.path, e));
         Some(entry.and_then(|entry| {
             let file_name = entry.file_name();
-            self.ctx.stat_entry(self.dir, file_name)
+            self.ctx.stat_entry(self.dir, self.path, file_name)
         }))
     }
 }

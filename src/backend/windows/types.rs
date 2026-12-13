@@ -117,7 +117,7 @@ impl DecodableV0 for FileId {
     }
 }
 
-/// Timestamp used for both mtime and btime
+/// Timestamp used for both btime, mtime and ctime
 ///
 /// `i64` is the number of 100ns intervals since 1601-01-01
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -178,6 +178,11 @@ impl FileType {
         self.raw.attrs.contains(FILE_ATTRIBUTE_DIRECTORY)
     }
 
+    /// Special files that are neither regular files nor directories, like on Unix
+    fn is_special(&self) -> bool {
+        self.is_socket() || self.is_fifo() || self.is_char_device() || self.is_block_device()
+    }
+
     /// Returns if the file type represents a directory
     pub fn is_dir(&self) -> bool {
         !self.is_symlink() && self.is_directory()
@@ -185,7 +190,7 @@ impl FileType {
 
     /// Returns if the file type represents a regular file
     pub fn is_file(&self) -> bool {
-        !self.is_symlink() && !self.is_directory()
+        !self.is_symlink() && !self.is_directory() && !self.is_special()
     }
 
     fn has_tag(&self, tag: u32) -> bool {
