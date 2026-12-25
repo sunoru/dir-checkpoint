@@ -26,7 +26,7 @@ jobs:
         with:
           components: clippy, rustfmt
       - name: Format
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.runner == 'ubuntu-latest'
         run: cargo fmt --all --check
       - name: Clippy (host)
         if: "!cancelled()"
