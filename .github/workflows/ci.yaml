@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SEALED: YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IG1sa2VtNzY4eDI1NTE5IGhJOUovZG1HSStpOHVXcjh0YnJ6cjU1S2t6dnJCeGhJeWZYN21ndUhFMDlERy81Z0NFL081clpXWXhKb1BUM1dwVVJJUWN6S1J2LzV1T2VJcnFXWWRTV2lMc2N0bzVVRHFJWGJNY25DUlduZFBadlExdVZKanlWT282TXJ0cC9reExsMWtKdVlBTWMxQ01ZcDgvanNjRWNyUHhPTmJiK1JUOGh1VldkNWdkU0VYSHY5MmlCVHBmNU0vZHAzZDJVKzl2MWhRSmttT1JiWkdZZm5PRzgwSzJJb0dPNmhlb1lHQTY1U3RuREN2bWdlTERYN3FOSHVERjFMeURudlhvakxrMUtvcVVZNlJuTG0ycC9HT0txbU0yNWZyU0NOek12TWE5K0krbTQxd2ZmQ0pqbmUvNzZ0OFB1OUZQUXduMGkvN3BicEhHVExrKytqOXZQaG5mTVkzL2s2d1VTUnNvNmptczg1ekZtUTdTclZ5UHhvMFBXeGhQYVJpVzlQb2Z3YVN6SzRDNU1JMFRYcXNkeCtRT2lCSFRzWmVxZmlmZjRVQjZTZ1BuVmlISEk2elJaU3hMTG0vT3ZSZ0lGd1pxcE9Kek1kNlJCM2p5OC9IcXNpUlhvc0thenVuOUxLS0VOVVZyUU9XRUl0LzN5RGN6VE81OHJRamhKNDFiMW1RbTRQOWZ0ZzJXaDRRVy8vM0dXNDVFNkx1VEtTR2N5bWNZR01iZ2gwY05zcEZGR0hSY1htSVN1MUt6UnR4ZnZTaWtDb2QwckM1aU9PVXNnSjNqd2J5ZTVrem1COWJEOEFKeURVUUdTL21NNzBHcDNxdHA5b25MMTJURjlteTFXTGQ5b2dFN2lRY2xSMksvcnBQTkVNc1hlYk8vb09jM05YTWE5eE0vOCs5N005OTJMcE1pZUlVeWZSbGdDUFV6NmpTeit0VXhZb0tqTmZoa3A3d0I3YjRyd3BnUlh3SDVlc2xlcFBSNFRKMUNBR3Fnd1ovb3RZenh2SWlMUjlvSTNMNXpxMUF2THZ2eUJBdXkrcXJqcnY2czlsdk52UEc4cldaNDMvSFhIczBaeXZ3Q24vbVEvL2R0dlRHVlc4Y2EzczFiSDFzSmhJTWpNQVVoeXZmRjVnRGpyR3RpTjR3aUdzdmYrSXkxYmZRbytHTC8rV3U1Uyt2Ui9vdmZPMDV4Nm1TZ21Ub2pyZEgzTWtWN2tveTRDNFNEOU9kOFRWM05CZTV3S1RjMEh0L0xhWGFBTGVCK1pjNTVUOWxaaGlJc24wbmNBMXZyQnNzeUhoVUkwS3ZCa3Z3VkhlbjZKMU1oMWRkN0FiTHZ3ZkQrR1lCSEpXWW4zNVRIUnlGc0Rsd21KbGpNYWl3S1lUVzV1VFYzbGgraWNJdVc2L0cvellZTlhCSWYyNXVmbG9KN016UlZjNGVrTHMyWU1yUHZSWnRjcHREMXNpUEdKa3JPaDBMcmVFaVo4OFZrVnE2MnRVeXJVSmtNL1BZVXZzL2J6N0tzNkU3dVgyRWFFNWg2SmgxaVh3M25MSGUyc2NwWGlPcDVoRk5IL0lrVHU1ajJKVE1EaytCWHNJdjBZUjc5SEhXMW80b1BxakFxcnFFdFVGeFJQdDFKZVVOeXA4eklYTmVnQUdFTklGMDM3dlZ1M215V2J1eldCVGtyMVRWVWxUQmxwa3lWUmFXQ01qb2F3N1hvZWJ0R1VRN29VMUREN09CUWt5V2dOdlpnYUVlL0Y5OWZZUjRGYzlTZ29NSWNLVU5rNnlkb3Q4VmZGU0lqcmlQYTl0a2RpNUdzRXR4MHA1dGZlYUtrcS8vYTFQeC9vd2ZTeWlqY1pEUE1WNFVJUWs4VHc5UVlUS3lOaEdYbEZWZDdKUjlCV215d3FHVWs3RDRRWTcySytkMUxXZC9rSXFOWitqMDJsbVVBa1JhN2xFaDNUSy9wOUJPVERNL2s3cWt2Y0d1RzlPdFdFWGIrc2R2NkRIV0hkLzVURVlhUQp3ZHZsdkpqUmdPKzlqcXFiWVFPckNFb29LcVZrRThtaGlZQmlIWFRnUklrCi0+IDdVNnxIdi8tZ3JlYXNlIHkrICEpUmNSCk43YmY4czBtZkZHRWkrTGVYaHl1dGV1K010VGtleFpKSVIzdkE5c1ovQ1JqandzKzNmQndlRTd3Q05tc1E4aSsKS0VJZEhmbC95akVrYzcrUWxGbkozTVFRSHVFb1lKYTlKZG5BTTRWOUwrZDVTUVBXCi0tLSAxT1RicCt1STlmcmVPLzVzWWx2NkpGV2I5NUZRUmZBSlEvNmk4QVJtSDR3ClP7g0aA9xCUSHog3rW5Q0h1W73IL3+n8pLfRI1Gi0fUqEBROqtmptmAYQ5buyrb15Nsi6DGnkMksFcRcDJlJJUd+LBoSlYBthSHEAAFKfdXtdzdNqpMZVhWdYPKUhOAoUQcH2JBXCnXe9fpk/3r0x6kENmZLrAjgjIzkRM6T/HsL3u19ia40zBZ2pkRFtWjpuV/LJ1kH7z053N0V8w5Xjsa0mtU2Z/VHVXPVgxQqvlVXW9wmXNr9CwYXnc8NfrzD2Qf0nsY7pcaf1XE9L7tH0NQc7nvvjlFFXe0hS8TlzEFs8w=
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  pending:
+    strategy: &strategy
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest, ubuntu-24.04-arm]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: sunoru/ci-status-relay/report-to-forgejo@v0.2
+        with:
+          sealed: ${{ env.SEALED }}
+          name: test/${{ matrix.os }}
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy: *strategy
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+        if: matrix.os == 'ubuntu-latest'
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+        if: "!cancelled()"
+      - name: Test
+        run: cargo test --all-features
+        if: "!cancelled()"
+      - uses: sunoru/ci-status-relay/report-to-forgejo@v0.2
+        if: always()
+        with:
+          sealed: ${{ env.SEALED }}
+          result: ${{ job.status }}
+          name: test/${{ matrix.os }}
