@@ -115,14 +115,15 @@ impl From<SystemTime> for RawTimestamp {
 }
 
 impl FileType {
+    #[allow(clippy::unnecessary_cast)]
     pub(crate) const fn from_mode(mode: libc::mode_t) -> Self {
         Self {
-            raw: RawFileType(mode & libc::S_IFMT),
+            raw: RawFileType((mode & libc::S_IFMT) as u32),
         }
     }
 
     fn is(&self, mask: libc::mode_t) -> bool {
-        self.raw.0 == mask
+        *self == Self::from_mode(mask)
     }
 
     /// Returns if the file type represents a directory
@@ -194,5 +195,7 @@ impl FileTypeExt for FileType {
     }
 }
 
+// Use `u32` instead of `libc::mode_t` because it's `u16` on FreeBSD but `u32` on OpenBSD, but we
+// want to support `OTHER_UNIX` together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct RawFileType(libc::mode_t);
+pub(crate) struct RawFileType(u32);

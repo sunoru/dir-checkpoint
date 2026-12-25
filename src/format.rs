@@ -192,7 +192,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn golden_bytes() {
-        let bytes = mock_paths(["dir", "dir/a"], false).to_bytes();
+        let mut bytes = mock_paths(["dir", "dir/a"], false).to_bytes();
+        // Manually set the only byte that is different on different unix platforms.
+        bytes[PLATFORM] = 1;
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
             hex,
