@@ -240,11 +240,23 @@ impl Iterator for ReadDirStats<'_> {
     type Item = Result<RawEntry>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let entry = self.iter.next()?.map_err(|e| Error::io(self.path, e));
-        Some(entry.and_then(|entry| {
-            let file_name = entry.file_name();
-            self.ctx.stat_entry(self.dir, self.path, file_name)
-        }))
+        loop {
+            let entry = self
+                .iter
+                .next()?
+                .map_err(|e| Error::io(self.path, e))
+                .and_then(|entry| {
+                    let file_name = entry.file_name();
+                    self.ctx.stat_entry(self.dir, self.path, file_name)
+                });
+            if let Err(Error::Io { source, .. }) = &entry
+                && source.kind() == std::io::ErrorKind::NotFound
+            {
+                // The file is deleted after being listed.
+                continue;
+            }
+            return Some(entry);
+        }
     }
 }
 

@@ -48,6 +48,11 @@ fn scan(
 
         let path = prefix.join(&file_name);
         if file_type.is_dir() {
+            let subdir = match dir.open_dir(file_name) {
+                Ok(subdir) => subdir,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(Error::io(&path, err)),
+            };
             cb(StatEntry {
                 path: path.clone(),
                 file_id,
@@ -57,8 +62,7 @@ fn scan(
                 size,
                 file_type,
             })?;
-            let subdir = dir.open_dir(file_name).map_err(|e| Error::io(&path, e))?;
-            scan(ctx, &subdir, path, depth + 1, cb)?;
+            scan(ctx, &subdir, path, depth + 1, cb)?
         } else {
             cb(StatEntry {
                 path,
