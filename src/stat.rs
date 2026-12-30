@@ -6,6 +6,7 @@ use std::{
     cmp::Ordering,
     collections::HashMap,
     path::{Path, PathBuf},
+    range::Range,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -127,7 +128,6 @@ impl StatSnapshot {
         racy_threshold: RawTimestamp,
         mut entries: Vec<StatEntry>,
     ) -> Self {
-        // We use byte order instead of path order to sort the entries.
         entries.sort_by(|a, b| path_ord(&a.path, &b.path));
         Self {
             root_id,
@@ -158,6 +158,21 @@ impl StatSnapshot {
         self.entries
             .iter()
             .map(|entry| (entry.path.as_ref(), &entry.file_type))
+    }
+
+    /// Returns the index range of the subtree under `root`.
+    ///
+    /// An empty `Range` means `root` doesn't exist in entries.
+    ///
+    /// The starting index is the one of `root`, except for the case of an empty `root`, where the entire
+    /// snapshot is its subtree.
+    #[cfg_attr(not(test), expect(unused))]
+    pub(crate) fn subtree(&self, root: &Path) -> Range<usize> {
+        let start = self
+            .entries
+            .partition_point(|entry| path_ord(&entry.path, root).is_lt());
+        let end = self.entries[start..].partition_point(|entry| entry.path.starts_with(root));
+        (start..start + end).into()
     }
 }
 
@@ -481,9 +496,12 @@ impl DiffIter {
 mod tests {
     use super::*;
 
-    use crate::test_utils::{
-        EXAMPLE_CHANGES, TestDir, check_changes, check_diff, collect_changes, create_file,
-        example_setup, make_changes, modify_file,
+    use crate::{
+        stat::format::tests::to_path_buf,
+        test_utils::{
+            EXAMPLE_CHANGES, TestDir, check_changes, check_diff, collect_changes, create_file,
+            example_setup, make_changes, modify_file,
+        },
     };
 
     // --- Tests for the state machine without touching the file system ---
@@ -518,6 +536,7 @@ mod tests {
                     .collect(),
             )
         }
+
         fn mock(rows: impl IntoIterator<Item = (&'static str, u64, u64)>) -> Self {
             Self::mock_full(
                 rows.into_iter()
@@ -525,6 +544,7 @@ mod tests {
                 true,
             )
         }
+
         fn mock_birth(rows: impl IntoIterator<Item = (&'static str, u64, i64)>) -> Self {
             Self::mock_full(
                 rows.into_iter().map(|(path, file_id, birth_time)| {
@@ -676,6 +696,31 @@ mod tests {
         let old = StatSnapshot::mock_full([("a", 1, 100, 0, FileType::file())], false);
         let new = StatSnapshot::mock_full([("b", 1, 200, 0, FileType::file())], true);
         check_diff!(old, new, [Change::rename("a", "b", false)]);
+    }
+
+    #[test]
+    fn subtree() {
+        let paths = [
+            "a", "a/b", "a/b 2", "a b", "a-b", "a0", "b", "c", "c/d", "c/d/e",
+        ]
+        .map(to_path_buf);
+        let snapshot = StatSnapshot::mock_paths(paths.clone(), true);
+
+        // The ordered paths should be the same as our input.
+        assert!(
+            snapshot
+                .entries
+                .iter()
+                .map(|entry| &entry.path)
+                .eq(paths.iter())
+        );
+        assert_eq!(snapshot.subtree(&to_path_buf("")), Range::from(0..10));
+        assert_eq!(snapshot.subtree(&to_path_buf("a")), Range::from(0..3));
+        assert_eq!(snapshot.subtree(&to_path_buf("a/b")), Range::from(1..2));
+        assert_eq!(snapshot.subtree(&to_path_buf("b")), Range::from(6..7));
+        assert_eq!(snapshot.subtree(&to_path_buf("c")), Range::from(7..10));
+        assert_eq!(snapshot.subtree(&to_path_buf("c/d")), Range::from(8..10));
+        assert!(snapshot.subtree(&PathBuf::from("d")).is_empty());
     }
 
     // --- Tests on a real directory ---

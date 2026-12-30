@@ -76,59 +76,58 @@ impl DecodableV0 for StatSnapshot {
     }
 }
 
-#[cfg(test)]
-impl StatEntry {
-    pub(crate) fn mock(
-        path: impl Into<std::path::PathBuf>,
-        file_id: u64,
-        has_birth_time: bool,
-    ) -> Self {
-        Self {
-            path: path.into(),
-            file_id: FileId::mock(file_id),
-            birth_time: if has_birth_time {
-                RawTimestamp::mock(file_id as i64)
-            } else {
-                RawTimestamp::UNKNOWN
-            },
-            modification_time: RawTimestamp::mock(0),
-            change_time: RawTimestamp::mock(0),
-            size: 0,
-            file_type: FileType::file(),
-        }
-    }
-}
-
-#[cfg(test)]
-impl StatSnapshot {
-    /// Builds a snapshot whose entries differ only by path.
-    pub(crate) fn mock_paths<P: Into<std::path::PathBuf>>(
-        paths: impl IntoIterator<Item = P>,
-        has_birth_time: bool,
-    ) -> Self {
-        let entries = paths
-            .into_iter()
-            .enumerate()
-            .map(|(i, path)| StatEntry::mock(path, i as u64 + 1, has_birth_time))
-            .collect();
-        Self::new(
-            FileId::mock(0),
-            has_birth_time,
-            RawTimestamp::mock(1),
-            entries,
-        )
-    }
-}
-
 /// Tests for the payload of a snapshot. The header and the encodings around it are tested with
 /// `Checkpoint` in `crate::format`.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use std::path::PathBuf;
 
     use crate::test_utils::{TestDir, check_changes, check_diff, collect_changes, example_setup};
+
+    pub(crate) fn to_path_buf(p: impl Into<PathBuf>) -> PathBuf {
+        // Convert separators (e.g. from `/` to `\\` on Windows)
+        p.into().components().collect::<PathBuf>()
+    }
+
+    impl StatEntry {
+        pub(crate) fn mock(path: impl Into<PathBuf>, file_id: u64, has_birth_time: bool) -> Self {
+            Self {
+                path: to_path_buf(path),
+                file_id: FileId::mock(file_id),
+                birth_time: if has_birth_time {
+                    RawTimestamp::mock(file_id as i64)
+                } else {
+                    RawTimestamp::UNKNOWN
+                },
+                modification_time: RawTimestamp::mock(0),
+                change_time: RawTimestamp::mock(0),
+                size: 0,
+                file_type: FileType::file(),
+            }
+        }
+    }
+
+    impl StatSnapshot {
+        /// Builds a snapshot whose entries differ only by path.
+        pub(crate) fn mock_paths(
+            paths: impl IntoIterator<Item = impl Into<PathBuf>>,
+            has_birth_time: bool,
+        ) -> Self {
+            let entries = paths
+                .into_iter()
+                .enumerate()
+                .map(|(i, path)| StatEntry::mock(path, i as u64 + 1, has_birth_time))
+                .collect();
+            Self::new(
+                FileId::mock(0),
+                has_birth_time,
+                RawTimestamp::mock(1),
+                entries,
+            )
+        }
+    }
 
     fn encode(snapshot: &StatSnapshot) -> Vec<u8> {
         let mut writer = Writer::new(Vec::new());

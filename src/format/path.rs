@@ -2,7 +2,7 @@ use std::{
     cmp::Ordering,
     ffi::{OsStr, OsString},
     io::{BufRead, Write},
-    path::{Path, PathBuf},
+    path::{MAIN_SEPARATOR, Path, PathBuf},
 };
 
 use crate::{
@@ -49,13 +49,22 @@ fn common_prefix_len<T: PartialEq>(a: &[T], b: &[T]) -> usize {
     a.iter().zip(b).take_while(|(x, y)| x == y).count()
 }
 
+fn ord_key(x: &Path) -> impl Iterator<Item = u8> {
+    x.as_os_str().as_encoded_bytes().iter().map(|b| {
+        if *b == MAIN_SEPARATOR as u8 {
+            b'\0'
+        } else {
+            *b
+        }
+    })
+}
+
 /// Path order
 ///
-/// The order of paths is determined by their encoded bytes, not the native units.
+/// The order of paths is determined by their encoded bytes where the `MAIN_SEPARATOR`s are replaced by `\0`,
+/// not the native units.
 pub(crate) fn path_ord(a: &Path, b: &Path) -> Ordering {
-    a.as_os_str()
-        .as_encoded_bytes()
-        .cmp(b.as_os_str().as_encoded_bytes())
+    ord_key(a).cmp(ord_key(b))
 }
 
 fn to_native_units(path: &OsStr) -> Vec<NativePathUnit> {
