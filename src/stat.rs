@@ -117,6 +117,10 @@ pub(crate) struct StatSnapshot {
     entries: Vec<StatEntry>,
 }
 
+fn sort_entries(entries: &mut [StatEntry]) {
+    entries.sort_by(|a, b| path_ord(&a.path, &b.path));
+}
+
 impl StatSnapshot {
     pub(crate) fn capture(path: impl AsRef<Path>) -> Result<Self> {
         Self::capture_inner(path, (SystemTime::now() - RACY_MARGIN).into())
@@ -128,7 +132,7 @@ impl StatSnapshot {
         racy_threshold: RawTimestamp,
         mut entries: Vec<StatEntry>,
     ) -> Self {
-        entries.sort_by(|a, b| path_ord(&a.path, &b.path));
+        sort_entries(&mut entries);
         Self {
             root_id,
             has_birth_time,
@@ -166,13 +170,29 @@ impl StatSnapshot {
     ///
     /// The starting index is the one of `root`, except for the case of an empty `root`, where the entire
     /// snapshot is its subtree.
-    #[cfg_attr(not(test), expect(unused))]
     pub(crate) fn subtree(&self, root: &Path) -> Range<usize> {
         let start = self
             .entries
             .partition_point(|entry| path_ord(&entry.path, root).is_lt());
         let end = self.entries[start..].partition_point(|entry| entry.path.starts_with(root));
         (start..start + end).into()
+    }
+
+    /// Replaces a subtree under `root` and returns the replaced entries.
+    ///
+    /// The caller should make sure all entries are under `root`.
+    #[cfg_attr(not(test), expect(unused))]
+    pub(crate) fn replace_subtree(
+        &mut self,
+        root: &Path,
+        entries: impl IntoIterator<Item = StatEntry>,
+    ) -> Vec<StatEntry> {
+        let mut entries: Vec<_> = entries.into_iter().collect();
+        debug_assert!(entries.iter().all(|entry| entry.path.starts_with(root)));
+        sort_entries(&mut entries);
+        let range = self.subtree(root);
+        let old_entries: Vec<_> = self.entries.splice(range, entries).collect();
+        old_entries
     }
 }
 
@@ -504,9 +524,15 @@ mod tests {
         },
     };
 
-    // --- Tests for the state machine without touching the file system ---
+    fn entry_paths(entries: &[StatEntry]) -> Vec<&Path> {
+        entries.iter().map(|e| e.path.as_path()).collect()
+    }
 
     impl StatSnapshot {
+        fn entry_paths(&self) -> Vec<&Path> {
+            entry_paths(&self.entries)
+        }
+
         /// Creates a stat checkpoint from a list of entries
         ///
         /// Element type is:
@@ -525,7 +551,7 @@ mod tests {
                 RawTimestamp::mock(1),
                 rows.into_iter()
                     .map(|(path, file_id, birth_time, size, file_type)| StatEntry {
-                        path: PathBuf::from(path),
+                        path: to_path_buf(path),
                         file_id: FileId::mock(file_id),
                         birth_time: RawTimestamp::mock(birth_time),
                         modification_time: RawTimestamp::mock(0),
@@ -569,6 +595,8 @@ mod tests {
             check_diff!(old, new, $expected, true);
         };
     }
+
+    // --- Tests for the state machine without touching the file system ---
 
     #[test]
     fn diff_edge_cases() {
@@ -702,25 +730,60 @@ mod tests {
     fn subtree() {
         let paths = [
             "a", "a/b", "a/b 2", "a b", "a-b", "a0", "b", "c", "c/d", "c/d/e",
-        ]
-        .map(to_path_buf);
-        let snapshot = StatSnapshot::mock_paths(paths.clone(), true);
+        ];
+        let snapshot = StatSnapshot::mock_paths(paths, true);
 
         // The ordered paths should be the same as our input.
-        assert!(
-            snapshot
-                .entries
-                .iter()
-                .map(|entry| &entry.path)
-                .eq(paths.iter())
-        );
+        assert_eq!(snapshot.entry_paths(), paths);
         assert_eq!(snapshot.subtree(&to_path_buf("")), Range::from(0..10));
         assert_eq!(snapshot.subtree(&to_path_buf("a")), Range::from(0..3));
         assert_eq!(snapshot.subtree(&to_path_buf("a/b")), Range::from(1..2));
         assert_eq!(snapshot.subtree(&to_path_buf("b")), Range::from(6..7));
         assert_eq!(snapshot.subtree(&to_path_buf("c")), Range::from(7..10));
         assert_eq!(snapshot.subtree(&to_path_buf("c/d")), Range::from(8..10));
-        assert!(snapshot.subtree(&PathBuf::from("d")).is_empty());
+        assert!(snapshot.subtree(&to_path_buf("d")).is_empty());
+    }
+
+    #[test]
+    fn replace_subtree() {
+        let paths = ["a", "a/b", "a b", "b"];
+        let snapshot = StatSnapshot::mock_paths(paths, true);
+        assert_eq!(snapshot.entry_paths(), paths);
+
+        for (root, new_entries, expected, new_snapshot) in [
+            // modify
+            (
+                "a",
+                vec!["a", "a/c", "a/d"],
+                vec!["a", "a/b"],
+                vec!["a", "a/c", "a/d", "a b", "b"],
+            ),
+            // delete
+            ("a", vec![], vec!["a", "a/b"], vec!["a b", "b"]),
+            // create in the middle
+            (
+                "a/c",
+                vec!["a/c"],
+                vec![],
+                vec!["a", "a/b", "a/c", "a b", "b"],
+            ),
+            // create at the end
+            ("c", vec!["c"], vec![], vec!["a", "a/b", "a b", "b", "c"]),
+            // replace root
+            ("", vec!["x"], vec!["a", "a/b", "a b", "b"], vec!["x"]),
+        ] {
+            let mut snapshot = snapshot.clone();
+
+            let actual = snapshot.replace_subtree(
+                &to_path_buf(root),
+                new_entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| StatEntry::mock(p, i as u64 + 10, true)),
+            );
+            assert_eq!(entry_paths(&actual), expected);
+            assert_eq!(snapshot.entry_paths(), new_snapshot);
+        }
     }
 
     // --- Tests on a real directory ---
