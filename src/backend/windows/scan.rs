@@ -4,7 +4,7 @@ use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::Path};
 use cap_std::fs::Dir;
 use windows::{
     Win32::{
-        Foundation::{ERROR_NO_MORE_FILES, HANDLE},
+        Foundation::ERROR_NO_MORE_FILES,
         Storage::FileSystem::{
             FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_EXTD_DIR_INFO, FileIdExtdDirectoryInfo,
             FileIdExtdDirectoryRestartInfo, GetFileInformationByHandleEx,
@@ -16,7 +16,7 @@ use windows::{
 use crate::{
     Error, FileType, Result,
     backend::{
-        FileId, RawTimestamp,
+        FileId, RawEntry, RawTimestamp,
         types::DirExt,
         windows::{BUFFER_SIZE, Buffer},
     },
@@ -28,7 +28,7 @@ pub(crate) fn scan_dir<'a>(
     volume_serial_number: u64,
 ) -> Result<ScanDir<'a>> {
     let mut iter = ScanDir {
-        handle: dir.raw_handle(),
+        dir,
         path,
         volume_serial_number,
         buffer: Box::new(Buffer::new()),
@@ -57,7 +57,7 @@ pub(crate) fn scan_dir<'a>(
 /// for each handle.
 #[derive(Debug)]
 pub(crate) struct ScanDir<'a> {
-    handle: HANDLE,
+    dir: &'a Dir,
     path: &'a Path,
     volume_serial_number: u64,
     buffer: Box<Buffer>,
@@ -128,7 +128,7 @@ impl ScanDir<'_> {
         // SAFETY: the buffer has the right size
         let r = unsafe {
             GetFileInformationByHandleEx(
-                self.handle,
+                self.dir.raw_handle(),
                 class,
                 self.buffer.0.as_mut_ptr().cast(),
                 BUFFER_SIZE as u32,
@@ -228,6 +228,18 @@ impl FileInfo {
             );
             let reparse_tag = (&raw const (*self.info).ReparsePointTag).read_unaligned();
             FileType::from_raw(attrs, reparse_tag)
+        }
+    }
+
+    pub(crate) fn to_raw_entry(&self) -> RawEntry {
+        RawEntry {
+            file_name: self.file_name(),
+            file_id: self.file_id(),
+            birth_time: self.birth_time(),
+            modification_time: self.modification_time(),
+            change_time: self.change_time(),
+            size: self.size(),
+            file_type: self.file_type(),
         }
     }
 }

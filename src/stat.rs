@@ -514,6 +514,8 @@ impl DiffIter {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
 
     use crate::{
@@ -911,6 +913,40 @@ mod tests {
                 "has_birth_time is set but every entry reported UNKNOWN"
             );
         }
+    }
+
+    #[test]
+    fn modify_through_hard_link() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        create_file(dir, "a").unwrap();
+        dir.hard_link("a", dir, "b").unwrap();
+        let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
+        modify_file(dir, "b").unwrap();
+        let checkpoint1 = StatSnapshot::capture_without_racy(path).unwrap();
+        check_diff!(
+            checkpoint0,
+            checkpoint1,
+            [Change::modify("a"), Change::modify("b")]
+        );
+    }
+
+    #[test]
+    fn modify_without_closing() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        create_file(dir, "a").unwrap();
+        let checkpoint0 = StatSnapshot::capture_without_racy(path).unwrap();
+        let checkpoint1 = {
+            // The file is only closed after the second snapshot is taken.
+            let mut file = std::fs::File::options()
+                .append(true)
+                .open(path.join("a"))
+                .unwrap();
+            file.write_all(b"something").unwrap();
+            StatSnapshot::capture_without_racy(path).unwrap()
+        };
+        check_diff!(checkpoint0, checkpoint1, [Change::modify("a")]);
     }
 
     // --- Racy entries ---
