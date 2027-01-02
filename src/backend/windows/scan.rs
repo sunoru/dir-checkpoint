@@ -1,6 +1,7 @@
 use core::slice;
 use std::{
     ffi::OsString,
+    fmt::Debug,
     os::{raw::c_void, windows::ffi::OsStringExt},
     path::Path,
 };
@@ -20,12 +21,29 @@ use windows::{
 
 use crate::{
     Error, FileType, Result,
-    backend::{
-        FileId, RawEntry, RawTimestamp,
-        types::RawHandleExt,
-        windows::{BUFFER_SIZE, Buffer},
-    },
+    backend::{FileId, RawEntry, RawTimestamp, windows::handle::RawHandleExt},
 };
+
+const BUFFER_SIZE: usize = 32 * 1024;
+#[repr(align(8))]
+#[derive(Clone)]
+struct Buffer([u8; BUFFER_SIZE]);
+
+impl Debug for Buffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Buffer").finish()
+    }
+}
+
+impl Buffer {
+    fn new() -> Self {
+        Self([0u8; BUFFER_SIZE])
+    }
+
+    fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr()
+    }
+}
 
 pub(crate) fn scan_dir<'a>(
     dir: &'a Dir,

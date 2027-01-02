@@ -27,7 +27,7 @@ pub use windows::FileTypeExt;
 pub(crate) use windows::{
     scan,
     stat::{ScanContext, read_dir_stats, read_root},
-    types::{self, FileId, RawFileType, RawTimestamp},
+    types::{FileId, RawFileType, RawTimestamp},
 };
 
 #[cfg(unix)]
@@ -36,8 +36,8 @@ mod unix;
 pub use unix::FileTypeExt;
 #[cfg(unix)]
 pub(crate) use unix::{
-    FileId, RawFileType, RawTimestamp,
     stat::{ScanContext, read_dir_stats, read_root},
+    types::{FileId, RawFileType, RawTimestamp},
 };
 
 #[cfg(target_os = "macos")]

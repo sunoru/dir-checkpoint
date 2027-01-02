@@ -2,24 +2,19 @@ use std::{
     fmt::Debug,
     hash::Hash,
     io::{BufRead, Write},
-    mem::MaybeUninit,
-    os::windows::io::{AsRawHandle, OwnedHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use cap_std::fs::Dir;
 use windows::{
     Wdk::Storage::FileSystem::{
         IO_REPARSE_TAG_LX_BLK, IO_REPARSE_TAG_LX_CHR, IO_REPARSE_TAG_LX_FIFO,
         IO_REPARSE_TAG_LX_SYMLINK,
     },
     Win32::{
-        Foundation::{FILETIME, HANDLE},
+        Foundation::FILETIME,
         Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_ATTRIBUTE_TAG_INFO, FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_128, FILE_ID_INFO,
-            FILE_INFO_BY_HANDLE_CLASS, FileIdInfo, GetFileInformationByHandle,
-            GetFileInformationByHandleEx,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+            FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_128,
         },
         System::SystemServices::{
             IO_REPARSE_TAG_AF_UNIX, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
@@ -29,6 +24,7 @@ use windows::{
 
 use crate::{
     FileType,
+    backend::windows::join_u32,
     error::DecodeError,
     format::{
         DecodableV0, Encodable,
@@ -36,65 +32,10 @@ use crate::{
     },
 };
 
-pub(crate) trait RawHandleExt {
-    fn raw_handle(&self) -> HANDLE;
-}
-
-impl RawHandleExt for Dir {
-    fn raw_handle(&self) -> HANDLE {
-        HANDLE(self.as_raw_handle())
-    }
-}
-
-impl RawHandleExt for OwnedHandle {
-    fn raw_handle(&self) -> HANDLE {
-        HANDLE(self.as_raw_handle())
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FileId {
     pub(crate) volume_serial_number: u64,
     pub(crate) file_id: FILE_ID_128,
-}
-
-/// Reads a handle into a given class
-///
-/// # Safety
-///
-/// `T` must correspond to `class`
-pub(crate) unsafe fn read_handle_info<T>(
-    handle: HANDLE,
-    class: FILE_INFO_BY_HANDLE_CLASS,
-) -> windows::core::Result<T> {
-    let mut info = MaybeUninit::<T>::uninit();
-    // SAFETY: the invocation should be valid when `T` is the type of `class`, the handle is alive, and
-    // the buffer has the right size.
-    unsafe {
-        GetFileInformationByHandleEx(
-            handle,
-            class,
-            info.as_mut_ptr().cast(),
-            size_of::<T>() as u32,
-        )?;
-        Ok(info.assume_init())
-    }
-}
-
-/// Reads the handle info that has 64-bit file ID with `GetFileInformationByHandle`.
-pub(crate) fn read_handle_info_id64(
-    handle: HANDLE,
-) -> windows::core::Result<BY_HANDLE_FILE_INFORMATION> {
-    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
-    // SAFETY: the handle is alive
-    unsafe {
-        GetFileInformationByHandle(handle, info.as_mut_ptr())?;
-        Ok(info.assume_init())
-    }
-}
-
-pub(crate) fn join_u32(high: u32, low: u32) -> u64 {
-    ((high as u64) << 32) | (low as u64)
 }
 
 impl FileId {
@@ -111,15 +52,6 @@ impl FileId {
             Identifier: (file_id as u128).to_le_bytes(),
         };
         Self::new(volume_serial_number, file_id)
-    }
-
-    pub(crate) fn read_handle(handle: HANDLE) -> windows::core::Result<Self> {
-        // SAFETY: FileIdInfo gives FILE_ID_INFO
-        let info: FILE_ID_INFO = unsafe { read_handle_info(handle, FileIdInfo)? };
-        Ok(Self {
-            volume_serial_number: info.VolumeSerialNumber,
-            file_id: info.FileId,
-        })
     }
 
     #[cfg(test)]
