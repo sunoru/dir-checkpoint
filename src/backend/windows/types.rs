@@ -14,10 +14,11 @@ use windows::{
         IO_REPARSE_TAG_LX_SYMLINK,
     },
     Win32::{
-        Foundation::HANDLE,
+        Foundation::{FILETIME, HANDLE},
         Storage::FileSystem::{
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
-            FILE_ID_128, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FileIdInfo,
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_ATTRIBUTE_TAG_INFO, FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_128, FILE_ID_INFO,
+            FILE_INFO_BY_HANDLE_CLASS, FileIdInfo, GetFileInformationByHandle,
             GetFileInformationByHandleEx,
         },
         System::SystemServices::{
@@ -80,6 +81,22 @@ pub(crate) unsafe fn read_handle_info<T>(
     }
 }
 
+/// Reads the handle info that has 64-bit file ID with `GetFileInformationByHandle`.
+pub(crate) fn read_handle_info_id64(
+    handle: HANDLE,
+) -> windows::core::Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: the handle is alive
+    unsafe {
+        GetFileInformationByHandle(handle, info.as_mut_ptr())?;
+        Ok(info.assume_init())
+    }
+}
+
+pub(crate) fn join_u32(high: u32, low: u32) -> u64 {
+    ((high as u64) << 32) | (low as u64)
+}
+
 impl FileId {
     pub(crate) fn new(volume_serial_number: u64, file_id: FILE_ID_128) -> Self {
         Self {
@@ -88,9 +105,10 @@ impl FileId {
         }
     }
 
-    pub(crate) fn new_ntfs(volume_serial_number: u64, file_id: i64) -> Self {
+    /// Create a FileId from a 64-bit ID
+    pub(crate) fn from_id64(volume_serial_number: u64, file_id: u64) -> Self {
         let file_id = FILE_ID_128 {
-            Identifier: (file_id as u64 as u128).to_le_bytes(),
+            Identifier: (file_id as u128).to_le_bytes(),
         };
         Self::new(volume_serial_number, file_id)
     }
@@ -196,6 +214,12 @@ impl From<SystemTime> for RawTimestamp {
     }
 }
 
+impl From<FILETIME> for RawTimestamp {
+    fn from(value: FILETIME) -> Self {
+        Self(join_u32(value.dwHighDateTime, value.dwLowDateTime) as i64)
+    }
+}
+
 impl FileType {
     pub(crate) const fn from_raw(attrs: FILE_FLAGS_AND_ATTRIBUTES, reparse_tag: u32) -> Self {
         let reparse_tag = if attrs.contains(FILE_ATTRIBUTE_REPARSE_POINT) {
@@ -238,6 +262,15 @@ impl FileType {
         self.has_tag(IO_REPARSE_TAG_SYMLINK)
             || self.has_tag(IO_REPARSE_TAG_MOUNT_POINT)
             || self.has_tag(IO_REPARSE_TAG_LX_SYMLINK as u32)
+    }
+}
+
+impl From<FILE_ATTRIBUTE_TAG_INFO> for FileType {
+    fn from(value: FILE_ATTRIBUTE_TAG_INFO) -> Self {
+        Self::from_raw(
+            FILE_FLAGS_AND_ATTRIBUTES(value.FileAttributes),
+            value.ReparseTag,
+        )
     }
 }
 

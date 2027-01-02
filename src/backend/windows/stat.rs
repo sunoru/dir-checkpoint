@@ -22,14 +22,14 @@ use windows::{
     },
     Win32::{
         Foundation::{
-            HANDLE, NTSTATUS, STATUS_DELETE_PENDING, STATUS_NOT_SUPPORTED,
+            ERROR_INVALID_PARAMETER, HANDLE, NTSTATUS, STATUS_DELETE_PENDING, STATUS_NOT_SUPPORTED,
             STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SHARING_VIOLATION, UNICODE_STRING,
         },
         Storage::FileSystem::{
-            FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_FLAGS_AND_ATTRIBUTES,
-            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            FILE_STANDARD_INFO, FileAttributeTagInfo, FileBasicInfo, FileStandardInfo,
-            GetVolumeInformationByHandleW, SYNCHRONIZE,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
+            FILE_FLAGS_AND_ATTRIBUTES, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileAttributeTagInfo, FileBasicInfo,
+            FileStandardInfo, GetVolumeInformationByHandleW, SYNCHRONIZE,
         },
         System::IO::IO_STATUS_BLOCK,
     },
@@ -40,7 +40,7 @@ use crate::{
     backend::{
         FileId, RawEntry, RawTimestamp,
         scan::{ScanDir, scan_dir},
-        types::{RawHandleExt, read_handle_info},
+        types::{RawHandleExt, join_u32, read_handle_info, read_handle_info_id64},
     },
     error::Result,
 };
@@ -52,6 +52,8 @@ pub(crate) struct ScanContext {
     can_query_by_name: bool,
     // Only NTFS guarantees that the 64-bit file ID is the whole ID.
     is_ntfs: bool,
+    // if `FileId`s are 128 bit.
+    has_128bit_file_id: bool,
 }
 
 impl ScanContext {
@@ -64,7 +66,7 @@ impl ScanContext {
         let stat = NtEntry::new(dir, &name)
             .query()
             .map_err(|status| Error::nt_io(path.join(&file_name), status))?;
-        let file_id = FileId::new_ntfs(self.volume_serial_number, stat.FileId);
+        let file_id = FileId::from_id64(self.volume_serial_number, stat.FileId as u64);
         Ok(RawEntry {
             file_name,
             file_id,
@@ -79,6 +81,44 @@ impl ScanContext {
         })
     }
 
+    fn stat_by_open_id64(&self, dir: &Dir, path: &Path, file_name: OsString) -> Result<RawEntry> {
+        let map_err = |e| Error::windows_io(path.join(&file_name), e);
+        let name: Vec<_> = file_name.encode_wide().collect();
+        let handle = NtEntry::new(dir, &name)
+            .open()
+            .map_err(|status| Error::nt_io(path.join(&file_name), status))?;
+        let info = read_handle_info_id64(handle.raw_handle()).map_err(map_err)?;
+        // The volume serial number should be the same as the one recorded in `self` but it's only the lower
+        // 32 bit.
+        debug_assert_eq!(self.volume_serial_number as u32, info.dwVolumeSerialNumber);
+        let file_id = FileId::from_id64(
+            self.volume_serial_number,
+            join_u32(info.nFileIndexHigh, info.nFileIndexLow),
+        );
+        let file_type = if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+            // SAFETY: the handle just opened is valid.
+            let tag_info = unsafe {
+                read_handle_info::<FILE_ATTRIBUTE_TAG_INFO>(
+                    handle.raw_handle(),
+                    FileAttributeTagInfo,
+                )
+                .map_err(map_err)?
+            };
+            tag_info.into()
+        } else {
+            FileType::from_raw(FILE_FLAGS_AND_ATTRIBUTES(info.dwFileAttributes), 0)
+        };
+        Ok(RawEntry {
+            file_name,
+            file_id,
+            birth_time: info.ftCreationTime.into(),
+            modification_time: info.ftLastWriteTime.into(),
+            change_time: RawTimestamp::UNKNOWN,
+            size: join_u32(info.nFileSizeHigh, info.nFileSizeLow),
+            file_type,
+        })
+    }
+
     #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn stat_entry(
         &self,
@@ -88,8 +128,10 @@ impl ScanContext {
     ) -> Result<RawEntry> {
         if self.can_query_by_name && self.is_ntfs {
             self.stat_by_query(dir, path, file_name)
-        } else {
+        } else if self.has_128bit_file_id {
             stat_by_open(dir, path, file_name)
+        } else {
+            self.stat_by_open_id64(dir, path, file_name)
         }
     }
 }
@@ -144,7 +186,7 @@ pub(crate) fn read_dir_stats<'a>(
         dir,
         path,
         ctx,
-        scan: scan_dir(dir, path, ctx.volume_serial_number)?,
+        scan: scan_dir(dir, path, ctx.volume_serial_number, ctx.has_128bit_file_id)?,
     })
 }
 
@@ -162,16 +204,34 @@ fn is_ntfs(dir: &Dir) -> bool {
             .eq(EXPECTED.encode_utf16())
 }
 
+/// Returns `FileId` and if it has 128-bit ID.
+fn read_root_id(handle: HANDLE) -> windows::core::Result<(FileId, bool)> {
+    match FileId::read_handle(handle) {
+        Ok(id) => Ok((id, true)),
+        Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+            let info = read_handle_info_id64(handle)?;
+            let file_id = FileId::from_id64(
+                info.dwVolumeSerialNumber as u64,
+                join_u32(info.nFileIndexHigh, info.nFileIndexLow),
+            );
+            Ok((file_id, false))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn read_root(dir: &Dir, path: &Path) -> Result<(FileId, ScanContext)> {
-    let root_id = FileId::read_handle(dir.raw_handle()).map_err(|e| Error::windows_io(path, e))?;
-    let query_by_name = NtEntry::new(dir, &[]).query().is_ok();
+    let (root_id, has_128bit_file_id) =
+        read_root_id(dir.raw_handle()).map_err(|e| Error::windows_io(path, e))?;
+    let can_query_by_name = has_128bit_file_id && NtEntry::new(dir, &[]).query().is_ok();
     let is_ntfs = is_ntfs(dir);
     Ok((
         root_id,
         ScanContext {
             volume_serial_number: root_id.volume_serial_number,
-            can_query_by_name: query_by_name,
+            can_query_by_name,
             is_ntfs,
+            has_128bit_file_id,
         },
     ))
 }
@@ -391,17 +451,24 @@ mod tests {
 
         let (_, ctx_query) = read_root(dir, path).unwrap();
         assert!(ctx_query.can_query_by_name && ctx_query.is_ntfs);
+        assert!(ctx_query.has_128bit_file_id);
         let ctx_open = ScanContext {
             can_query_by_name: false,
             ..ctx_query.clone()
         };
-        let listed: Vec<_> = read_dir_stats(&ctx_query, dir, path)
+        let ctx_id64 = ScanContext {
+            has_128bit_file_id: false,
+            can_query_by_name: false,
+            ..ctx_query.clone()
+        };
+
+        let mut listed: Vec<_> = read_dir_stats(&ctx_query, dir, path)
             .unwrap()
             .map(Result::unwrap)
             .collect();
         assert_eq!(listed.len(), 4);
-        for ctx in [&ctx_query, &ctx_open] {
-            for entry in &listed {
+        let check = |ctx: &ScanContext, expected: &[RawEntry]| {
+            for entry in expected {
                 let stat = ctx.stat_entry(dir, path, entry.file_name.clone()).unwrap();
                 assert_eq!(&stat, entry);
             }
@@ -410,6 +477,33 @@ mod tests {
                 err,
                 Error::Io { source,.. } if source.kind() == std::io::ErrorKind::NotFound
             ))
+        };
+        check(&ctx_query, &listed);
+        check(&ctx_open, &listed);
+        for each in &mut listed {
+            each.change_time = RawTimestamp::UNKNOWN;
         }
+        check(&ctx_id64, &listed);
+    }
+
+    #[test]
+    fn list_with_id64() {
+        let root = TestDir::new();
+        let (dir, path) = (root.dir(), root.path());
+        create_file(dir, "a").unwrap();
+        dir.create_dir("b").unwrap();
+
+        let (_, ctx) = read_root(dir, path).unwrap();
+        let ctx = ScanContext {
+            has_128bit_file_id: false,
+            can_query_by_name: false,
+            ..ctx
+        };
+        let listed: Vec<_> = read_dir_stats(&ctx, dir, path)
+            .unwrap()
+            .take(3) // in case it never ends
+            .map(|entry| entry.unwrap().file_name)
+            .collect();
+        assert_eq!(listed, ["a", "b"]);
     }
 }

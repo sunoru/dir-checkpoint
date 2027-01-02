@@ -1,12 +1,17 @@
 use core::slice;
-use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::Path};
+use std::{
+    ffi::OsString,
+    os::{raw::c_void, windows::ffi::OsStringExt},
+    path::Path,
+};
 
 use cap_std::fs::Dir;
 use windows::{
     Win32::{
         Foundation::ERROR_NO_MORE_FILES,
         Storage::FileSystem::{
-            FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_EXTD_DIR_INFO, FileIdExtdDirectoryInfo,
+            FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_BOTH_DIR_INFO, FILE_ID_EXTD_DIR_INFO,
+            FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdExtdDirectoryInfo,
             FileIdExtdDirectoryRestartInfo, GetFileInformationByHandleEx,
         },
     },
@@ -26,11 +31,13 @@ pub(crate) fn scan_dir<'a>(
     dir: &'a Dir,
     path: &'a Path,
     volume_serial_number: u64,
+    has_128bit_file_id: bool,
 ) -> Result<ScanDir<'a>> {
     let mut iter = ScanDir {
         dir,
         path,
         volume_serial_number,
+        has_128bit_file_id,
         buffer: Box::new(Buffer::new()),
         state: ScanDirState::Done,
     };
@@ -60,6 +67,7 @@ pub(crate) struct ScanDir<'a> {
     dir: &'a Dir,
     path: &'a Path,
     volume_serial_number: u64,
+    has_128bit_file_id: bool,
     buffer: Box<Buffer>,
     state: ScanDirState,
 }
@@ -69,14 +77,6 @@ enum ScanDirState {
     NeedFill,
     Batch { offset: usize },
     Done,
-}
-
-/// A wrapper of `FILE_ID_EXTD_DIR_INFO`
-///
-/// WARNING: it shouldn't be stored since it references the buffer which can be refilled.
-pub(crate) struct FileInfo {
-    info: *const FILE_ID_EXTD_DIR_INFO,
-    volume_serial_number: u64,
 }
 
 impl Iterator for ScanDir<'_> {
@@ -120,10 +120,11 @@ impl Iterator for ScanDir<'_> {
 // might introduce an UB.
 impl ScanDir<'_> {
     fn fill_buffer(&mut self, restart: bool) -> Result<bool> {
-        let class = if restart {
-            FileIdExtdDirectoryRestartInfo
-        } else {
-            FileIdExtdDirectoryInfo
+        let class = match (self.has_128bit_file_id, restart) {
+            (true, true) => FileIdExtdDirectoryRestartInfo,
+            (true, false) => FileIdExtdDirectoryInfo,
+            (false, true) => FileIdBothDirectoryRestartInfo,
+            (false, false) => FileIdBothDirectoryInfo,
         };
         // SAFETY: the buffer has the right size
         let r = unsafe {
@@ -162,8 +163,9 @@ impl ScanDir<'_> {
             };
         }
         let info = FileInfo {
-            info,
+            info: info.cast(),
             volume_serial_number: self.volume_serial_number,
+            has_128bit_file_id: self.has_128bit_file_id,
         };
         const DOT: u16 = '.' as u16;
         if matches!(info.raw_name(), [DOT] | [DOT, DOT]) {
@@ -173,15 +175,41 @@ impl ScanDir<'_> {
     }
 }
 
+/// A wrapper of `FILE_ID_EXTD_DIR_INFO` or `FILE_ID_BOTH_DIR_INFO`
+///
+/// WARNING: it shouldn't be stored since it references the buffer which can be refilled.
+pub(crate) struct FileInfo {
+    info: *const c_void,
+    volume_serial_number: u64,
+    has_128bit_file_id: bool,
+}
+
 impl FileInfo {
+    fn info(&self) -> *const FILE_ID_EXTD_DIR_INFO {
+        self.info.cast()
+    }
+
+    fn info_id64(&self) -> *const FILE_ID_BOTH_DIR_INFO {
+        self.info.cast()
+    }
+
     pub(crate) fn raw_name(&self) -> &[u16] {
-        // SAFETY: see ^1. Also, the windows API should return valid bytes for the name.
-        unsafe {
-            let len = (&raw const (*self.info).FileNameLength).read_unaligned() as usize;
-            let ptr = (&raw const (*self.info).FileName).cast::<u16>();
-            // Divide by 2 because `len` is in bytes but the os str is wide
-            // This `ptr` is guaranteed to be aligned to 2 bytes.
-            slice::from_raw_parts(ptr, len / 2)
+        if self.has_128bit_file_id {
+            // SAFETY: see ^1. Also, the windows API should return valid bytes for the name.
+            unsafe {
+                let len = (&raw const (*self.info()).FileNameLength).read_unaligned() as usize;
+                let ptr = (&raw const (*self.info()).FileName).cast::<u16>();
+                // Divide by 2 because `len` is in bytes but the os str is wide
+                // This `ptr` is guaranteed to be aligned to 2 bytes.
+                slice::from_raw_parts(ptr, len / 2)
+            }
+        } else {
+            // SAFETY: same as above.
+            unsafe {
+                let len = (&raw const (*self.info_id64()).FileNameLength).read_unaligned() as usize;
+                let ptr = (&raw const (*self.info_id64()).FileName).cast::<u16>();
+                slice::from_raw_parts(ptr, len / 2)
+            }
         }
     }
 
@@ -190,42 +218,78 @@ impl FileInfo {
     }
 
     pub(crate) fn file_id(&self) -> FileId {
-        // SAFETY: see ^1.
-        let file_id = unsafe { (&raw const (*self.info).FileId).read_unaligned() };
-        // All files under the root have the same volume serial number because we don't support
-        // mount point for now. (#1)
-        FileId::new(self.volume_serial_number, file_id)
+        if self.has_128bit_file_id {
+            // SAFETY: see ^1.
+            let file_id = unsafe { (&raw const (*self.info()).FileId).read_unaligned() };
+            // All files under the root have the same volume serial number because we don't support
+            // mount point for now. (#1)
+            FileId::new(self.volume_serial_number, file_id)
+        } else {
+            // SAFETY: see ^1.
+            let file_id = unsafe { (&raw const (*self.info_id64()).FileId).read_unaligned() };
+            FileId::from_id64(self.volume_serial_number, file_id as u64)
+        }
     }
 
     pub(crate) fn birth_time(&self) -> RawTimestamp {
-        // SAFETY: see ^1.
-        unsafe { RawTimestamp((&raw const (*self.info).CreationTime).read_unaligned()) }
+        if self.has_128bit_file_id {
+            // SAFETY: see ^1.
+            unsafe { RawTimestamp((&raw const (*self.info()).CreationTime).read_unaligned()) }
+        } else {
+            // SAFETY: see ^1.
+            unsafe { RawTimestamp((&raw const (*self.info_id64()).CreationTime).read_unaligned()) }
+        }
     }
 
     pub(crate) fn modification_time(&self) -> RawTimestamp {
-        // SAFETY: see ^1.
-        unsafe { RawTimestamp((&raw const (*self.info).LastWriteTime).read_unaligned()) }
+        if self.has_128bit_file_id {
+            // SAFETY: see ^1.
+            unsafe { RawTimestamp((&raw const (*self.info()).LastWriteTime).read_unaligned()) }
+        } else {
+            // SAFETY: see ^1.
+            unsafe { RawTimestamp((&raw const (*self.info_id64()).LastWriteTime).read_unaligned()) }
+        }
     }
 
     pub(crate) fn change_time(&self) -> RawTimestamp {
-        // SAFETY: see ^1.
-        unsafe { RawTimestamp((&raw const (*self.info).ChangeTime).read_unaligned()) }
+        if self.has_128bit_file_id {
+            // SAFETY: see ^1.
+            unsafe { RawTimestamp((&raw const (*self.info()).ChangeTime).read_unaligned()) }
+        } else {
+            // On FAT32 and exFAT this is not supported. Returns `UNKNOWN` to be consistent.
+            RawTimestamp::UNKNOWN
+        }
     }
 
     pub(crate) fn size(&self) -> u64 {
-        // SAFETY: see ^1.
-        unsafe { (&raw const (*self.info).EndOfFile).read_unaligned() as u64 }
+        if self.has_128bit_file_id {
+            // SAFETY: see ^1.
+            unsafe { (&raw const (*self.info()).EndOfFile).read_unaligned() as u64 }
+        } else {
+            // SAFETY: see ^1.
+            unsafe { (&raw const (*self.info_id64()).EndOfFile).read_unaligned() as u64 }
+        }
     }
 
     pub(crate) fn file_type(&self) -> FileType {
-        // SAFETY: see ^1.
-        unsafe {
-            let attrs = FILE_FLAGS_AND_ATTRIBUTES(
-                (&raw const (*self.info).FileAttributes).read_unaligned(),
-            );
-            let reparse_tag = (&raw const (*self.info).ReparsePointTag).read_unaligned();
-            FileType::from_raw(attrs, reparse_tag)
-        }
+        let (attrs, reparse_tag) = if self.has_128bit_file_id {
+            // SAFETY: see ^1.
+            unsafe {
+                (
+                    (&raw const (*self.info()).FileAttributes).read_unaligned(),
+                    (&raw const (*self.info()).ReparsePointTag).read_unaligned(),
+                )
+            }
+        } else {
+            // SAFETY: see ^1.
+            unsafe {
+                (
+                    (&raw const (*self.info_id64()).FileAttributes).read_unaligned(),
+                    (&raw const (*self.info_id64()).EaSize).read_unaligned(),
+                )
+            }
+        };
+        FileType::from_raw(FILE_FLAGS_AND_ATTRIBUTES(attrs), reparse_tag)
     }
 
     pub(crate) fn to_raw_entry(&self) -> RawEntry {
