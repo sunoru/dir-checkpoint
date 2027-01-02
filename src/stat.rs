@@ -89,13 +89,13 @@ fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<(FileId, bool)>
 #[derive(Debug, Clone)]
 #[cfg_attr(test, derive(Eq, PartialEq))]
 pub(crate) struct StatEntry {
-    pub path: PathBuf,
-    pub file_id: FileId,
-    pub birth_time: RawTimestamp,
-    pub modification_time: RawTimestamp,
-    pub change_time: RawTimestamp,
-    pub size: u64,
-    pub file_type: FileType,
+    pub(crate) path: PathBuf,
+    pub(crate) file_id: FileId,
+    pub(crate) birth_time: RawTimestamp,
+    pub(crate) modification_time: RawTimestamp,
+    pub(crate) change_time: RawTimestamp,
+    pub(crate) size: u64,
+    pub(crate) file_type: FileType,
 }
 
 /// How far before the start of a scan a timestamp still counts as racy.

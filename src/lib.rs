@@ -1,4 +1,4 @@
-//! A library to capture states of a dirctory and calculate the changes between them.
+//! A library to capture states of a directory and calculate the changes between them.
 
 mod backend;
 mod checkpoint;

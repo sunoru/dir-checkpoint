@@ -15,8 +15,8 @@ use windows::{
             STATUS_OBJECT_NAME_NOT_FOUND, STATUS_SHARING_VIOLATION,
         },
         Storage::FileSystem::{
-            FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_BOTH_DIR_INFO, FILE_ID_EXTD_DIR_INFO,
-            FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdExtdDirectoryInfo,
+            FILE_ID_BOTH_DIR_INFO, FILE_ID_EXTD_DIR_INFO, FileIdBothDirectoryInfo,
+            FileIdBothDirectoryRestartInfo, FileIdExtdDirectoryInfo,
             FileIdExtdDirectoryRestartInfo, GetFileInformationByHandleEx,
         },
     },
@@ -323,7 +323,7 @@ impl<'a> FileInfo<'a> {
                 field_ptr!(self.ReparsePointTag | EaSize).read_unaligned(),
             )
         };
-        FileType::from_raw(FILE_FLAGS_AND_ATTRIBUTES(attrs), reparse_tag)
+        FileType::from_raw(attrs, reparse_tag)
     }
 
     pub(crate) fn to_raw_entry(&self) -> RawEntry {

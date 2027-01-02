@@ -23,9 +23,8 @@ use windows::{
         Foundation::{HANDLE, NTSTATUS, UNICODE_STRING},
         Storage::FileSystem::{
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
-            FILE_FLAGS_AND_ATTRIBUTES, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-            FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileAttributeTagInfo, FileBasicInfo,
-            FileStandardInfo, SYNCHRONIZE,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_STANDARD_INFO, FileAttributeTagInfo, FileBasicInfo, FileStandardInfo, SYNCHRONIZE,
         },
         System::IO::IO_STATUS_BLOCK,
     },
@@ -144,10 +143,7 @@ impl RawEntry {
             modification_time: RawTimestamp(stat.LastWriteTime),
             change_time: RawTimestamp(stat.ChangeTime),
             size: stat.EndOfFile as u64,
-            file_type: FileType::from_raw(
-                FILE_FLAGS_AND_ATTRIBUTES(stat.FileAttributes),
-                stat.ReparseTag,
-            ),
+            file_type: FileType::from_raw(stat.FileAttributes, stat.ReparseTag),
         }
     }
 }
@@ -189,10 +185,7 @@ pub(crate) fn stat_by_open(dir: &Dir, path: &Path, file_name: OsString) -> Resul
         modification_time: RawTimestamp(basic.LastWriteTime),
         change_time: RawTimestamp(basic.ChangeTime),
         size: standard.EndOfFile as u64,
-        file_type: FileType::from_raw(
-            FILE_FLAGS_AND_ATTRIBUTES(attr_tag.FileAttributes),
-            attr_tag.ReparseTag,
-        ),
+        file_type: attr_tag.into(),
     })
 }
 
@@ -222,7 +215,7 @@ pub(crate) fn stat_by_open_id64(
         };
         tag_info.into()
     } else {
-        FileType::from_raw(FILE_FLAGS_AND_ATTRIBUTES(info.dwFileAttributes), 0)
+        FileType::from_raw(info.dwFileAttributes, 0)
     };
     Ok(RawEntry {
         file_name,

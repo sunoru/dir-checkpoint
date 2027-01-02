@@ -44,8 +44,8 @@ mod linux {
         }
     }
 
-    impl RawTimestamp {
-        fn from_statx_timestamp(time: &StatxTimestamp) -> Self {
+    impl From<StatxTimestamp> for RawTimestamp {
+        fn from(time: StatxTimestamp) -> Self {
             Self {
                 seconds: time.tv_sec,
                 nanoseconds: time.tv_nsec,
@@ -94,7 +94,7 @@ mod linux {
         let st = statx(fd, &file_name, AtFlags::SYMLINK_NOFOLLOW, STATX_MASK)
             .map_err(|e| Error::io(path.join(&file_name), e.into()))?;
         let birth_time = if has_btime(&st) {
-            RawTimestamp::from_statx_timestamp(&st.stx_btime)
+            st.stx_btime.into()
         } else {
             RawTimestamp::UNKNOWN
         };
@@ -102,8 +102,8 @@ mod linux {
             file_name,
             file_id: FileId::from_statx(&st),
             birth_time,
-            modification_time: RawTimestamp::from_statx_timestamp(&st.stx_mtime),
-            change_time: RawTimestamp::from_statx_timestamp(&st.stx_ctime),
+            modification_time: st.stx_mtime.into(),
+            change_time: st.stx_ctime.into(),
             size: st.stx_size,
             file_type: FileType::from_mode(st.stx_mode as libc::mode_t),
         })

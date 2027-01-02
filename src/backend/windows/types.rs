@@ -153,7 +153,8 @@ impl From<FILETIME> for RawTimestamp {
 }
 
 impl FileType {
-    pub(crate) const fn from_raw(attrs: FILE_FLAGS_AND_ATTRIBUTES, reparse_tag: u32) -> Self {
+    pub(crate) const fn from_raw(attrs: u32, reparse_tag: u32) -> Self {
+        let attrs = FILE_FLAGS_AND_ATTRIBUTES(attrs);
         let reparse_tag = if attrs.contains(FILE_ATTRIBUTE_REPARSE_POINT) {
             reparse_tag
         } else {
@@ -199,20 +200,17 @@ impl FileType {
 
 impl From<FILE_ATTRIBUTE_TAG_INFO> for FileType {
     fn from(value: FILE_ATTRIBUTE_TAG_INFO) -> Self {
-        Self::from_raw(
-            FILE_FLAGS_AND_ATTRIBUTES(value.FileAttributes),
-            value.ReparseTag,
-        )
+        Self::from_raw(value.FileAttributes, value.ReparseTag)
     }
 }
 
 #[cfg(test)]
 impl FileType {
     pub(crate) const fn dir() -> Self {
-        Self::from_raw(FILE_ATTRIBUTE_DIRECTORY, 0)
+        Self::from_raw(FILE_ATTRIBUTE_DIRECTORY.0, 0)
     }
     pub(crate) const fn file() -> Self {
-        Self::from_raw(FILE_FLAGS_AND_ATTRIBUTES(0), 0)
+        Self::from_raw(0, 0)
     }
 }
 
