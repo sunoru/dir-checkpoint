@@ -3,7 +3,7 @@ use std::{
     hash::Hash,
     io::{BufRead, Write},
     mem::MaybeUninit,
-    os::windows::io::AsRawHandle,
+    os::windows::io::{AsRawHandle, OwnedHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,7 +17,8 @@ use windows::{
         Foundation::HANDLE,
         Storage::FileSystem::{
             FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
-            FILE_ID_128, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+            FILE_ID_128, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FileIdInfo,
+            GetFileInformationByHandleEx,
         },
         System::SystemServices::{
             IO_REPARSE_TAG_AF_UNIX, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
@@ -34,11 +35,17 @@ use crate::{
     },
 };
 
-pub(crate) trait DirExt {
+pub(crate) trait RawHandleExt {
     fn raw_handle(&self) -> HANDLE;
 }
 
-impl DirExt for Dir {
+impl RawHandleExt for Dir {
+    fn raw_handle(&self) -> HANDLE {
+        HANDLE(self.as_raw_handle())
+    }
+}
+
+impl RawHandleExt for OwnedHandle {
     fn raw_handle(&self) -> HANDLE {
         HANDLE(self.as_raw_handle())
     }
@@ -50,22 +57,51 @@ pub(crate) struct FileId {
     pub(crate) file_id: FILE_ID_128,
 }
 
+/// Reads a handle into a given class
+///
+/// # Safety
+///
+/// `T` must correspond to `class`
+pub(crate) unsafe fn read_handle_info<T>(
+    handle: HANDLE,
+    class: FILE_INFO_BY_HANDLE_CLASS,
+) -> windows::core::Result<T> {
+    let mut info = MaybeUninit::<T>::uninit();
+    // SAFETY: the invocation should be valid when `T` is the type of `class`, the handle is alive, and
+    // the buffer has the right size.
+    unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            class,
+            info.as_mut_ptr().cast(),
+            size_of::<T>() as u32,
+        )?;
+        Ok(info.assume_init())
+    }
+}
+
 impl FileId {
-    pub(crate) fn read_dir_handle(handle: HANDLE) -> windows::core::Result<Self> {
-        let mut info = MaybeUninit::<FILE_ID_INFO>::uninit();
-        // SAFETY: the invocation should be valid as long as the handle is alive and buffer has the right size
-        unsafe {
-            GetFileInformationByHandleEx(
-                handle,
-                FileIdInfo,
-                info.as_mut_ptr().cast(),
-                size_of::<FILE_ID_INFO>() as u32,
-            )?;
-            Ok(Self {
-                volume_serial_number: info.assume_init().VolumeSerialNumber,
-                file_id: info.assume_init().FileId,
-            })
+    pub(crate) fn new(volume_serial_number: u64, file_id: FILE_ID_128) -> Self {
+        Self {
+            volume_serial_number,
+            file_id,
         }
+    }
+
+    pub(crate) fn new_ntfs(volume_serial_number: u64, file_id: i64) -> Self {
+        let file_id = FILE_ID_128 {
+            Identifier: (file_id as u64 as u128).to_le_bytes(),
+        };
+        Self::new(volume_serial_number, file_id)
+    }
+
+    pub(crate) fn read_handle(handle: HANDLE) -> windows::core::Result<Self> {
+        // SAFETY: FileIdInfo gives FILE_ID_INFO
+        let info: FILE_ID_INFO = unsafe { read_handle_info(handle, FileIdInfo)? };
+        Ok(Self {
+            volume_serial_number: info.VolumeSerialNumber,
+            file_id: info.FileId,
+        })
     }
 
     #[cfg(test)]

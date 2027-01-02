@@ -17,7 +17,7 @@ use crate::{
     Error, FileType, Result,
     backend::{
         FileId, RawEntry, RawTimestamp,
-        types::DirExt,
+        types::RawHandleExt,
         windows::{BUFFER_SIZE, Buffer},
     },
 };
@@ -194,10 +194,7 @@ impl FileInfo {
         let file_id = unsafe { (&raw const (*self.info).FileId).read_unaligned() };
         // All files under the root have the same volume serial number because we don't support
         // mount point for now. (#1)
-        FileId {
-            volume_serial_number: self.volume_serial_number,
-            file_id,
-        }
+        FileId::new(self.volume_serial_number, file_id)
     }
 
     pub(crate) fn birth_time(&self) -> RawTimestamp {

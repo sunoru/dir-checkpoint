@@ -37,14 +37,6 @@ impl Error {
             source,
         }
     }
-
-    #[cfg(windows)]
-    pub(crate) fn windows_io(path: impl AsRef<Path>, source: windows::core::Error) -> Self {
-        Self::Io {
-            path: path.as_ref().to_path_buf(),
-            source: source.into(),
-        }
-    }
 }
 
 /// Errors that are involved in encode/decode.

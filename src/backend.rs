@@ -7,6 +7,7 @@ use crate::FileType;
 pub(crate) struct Cursor;
 
 /// The stat information of a directory entry, as read by the platform backend.
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug)]
 pub(crate) struct RawEntry {
     pub(crate) file_name: OsString,

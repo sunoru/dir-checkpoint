@@ -1,3 +1,4 @@
+mod error;
 pub(crate) mod scan;
 pub(crate) mod stat;
 pub(crate) mod types;

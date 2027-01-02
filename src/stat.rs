@@ -181,7 +181,7 @@ impl StatSnapshot {
     /// Replaces a subtree under `root` and returns the replaced entries.
     ///
     /// The caller should make sure all entries are under `root`.
-    #[cfg_attr(not(test), expect(unused))]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn replace_subtree(
         &mut self,
         root: &Path,
