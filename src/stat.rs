@@ -81,9 +81,9 @@ fn scan(
 
 fn walk_dir(path: &Path, mut cb: impl WalkDirCallback) -> Result<(FileId, bool)> {
     let root = Dir::open_ambient_dir(path, ambient_authority()).map_err(|e| Error::io(path, e))?;
-    let (root_id, ctx) = backend::read_root(&root, path)?;
+    let ctx = backend::read_root(&root, path)?;
     scan(&ctx, &root, PathBuf::new(), 0, &mut cb)?;
-    Ok((root_id, ctx.has_birth_time()))
+    Ok((ctx.root_id, ctx.has_birth_time()))
 }
 
 #[derive(Debug, Clone)]

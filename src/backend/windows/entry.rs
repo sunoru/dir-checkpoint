@@ -131,6 +131,27 @@ impl<'a> NtEntry<'a> {
     }
 }
 
+impl RawEntry {
+    pub(crate) fn from_stat_info(
+        file_name: OsString,
+        file_id: FileId,
+        stat: &FILE_STAT_INFORMATION,
+    ) -> Self {
+        Self {
+            file_name,
+            file_id,
+            birth_time: RawTimestamp(stat.CreationTime),
+            modification_time: RawTimestamp(stat.LastWriteTime),
+            change_time: RawTimestamp(stat.ChangeTime),
+            size: stat.EndOfFile as u64,
+            file_type: FileType::from_raw(
+                FILE_FLAGS_AND_ATTRIBUTES(stat.FileAttributes),
+                stat.ReparseTag,
+            ),
+        }
+    }
+}
+
 pub(crate) fn stat_by_query(
     dir: &Dir,
     path: &Path,
@@ -142,18 +163,7 @@ pub(crate) fn stat_by_query(
         .query()
         .map_err(|status| Error::nt_io(path.join(&file_name), status))?;
     let file_id = FileId::from_id64(volume_serial_number, stat.FileId as u64);
-    Ok(RawEntry {
-        file_name,
-        file_id,
-        birth_time: RawTimestamp(stat.CreationTime),
-        modification_time: RawTimestamp(stat.LastWriteTime),
-        change_time: RawTimestamp(stat.ChangeTime),
-        size: stat.EndOfFile as u64,
-        file_type: FileType::from_raw(
-            FILE_FLAGS_AND_ATTRIBUTES(stat.FileAttributes),
-            stat.ReparseTag,
-        ),
-    })
+    Ok(RawEntry::from_stat_info(file_name, file_id, &stat))
 }
 
 pub(crate) fn stat_by_open(dir: &Dir, path: &Path, file_name: OsString) -> Result<RawEntry> {

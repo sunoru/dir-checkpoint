@@ -25,8 +25,8 @@ mod windows;
 pub use windows::FileTypeExt;
 #[cfg(windows)]
 pub(crate) use windows::{
-    scan,
-    stat::{ScanContext, read_dir_stats, read_root},
+    scan::read_dir_stats,
+    stat::{ScanContext, read_root},
     types::{FileId, RawFileType, RawTimestamp},
 };
 

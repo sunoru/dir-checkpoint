@@ -55,6 +55,7 @@ mod linux {
 
     #[derive(Debug, Clone)]
     pub(crate) struct ScanContext {
+        pub(crate) root_id: FileId,
         pub(crate) has_birth_time: bool,
         pub(crate) use_statx: bool,
     }
@@ -112,29 +113,25 @@ mod linux {
         st.stx_mask & StatxFlags::BTIME.bits() != 0
     }
 
-    pub(crate) fn read_root(dir: &Dir, path: &Path) -> Result<(FileId, ScanContext)> {
+    pub(crate) fn read_root(dir: &Dir, path: &Path) -> Result<ScanContext> {
         match statx(dir.as_fd(), "", AtFlags::EMPTY_PATH, STATX_MASK) {
             Ok(st) => {
-                let file_id = FileId::from_statx(&st);
+                let root_id = FileId::from_statx(&st);
                 let has_birth_time = has_btime(&st);
-                Ok((
-                    file_id,
-                    ScanContext {
-                        has_birth_time,
-                        use_statx: true,
-                    },
-                ))
+                Ok(ScanContext {
+                    root_id,
+                    has_birth_time,
+                    use_statx: true,
+                })
             }
             Err(rustix::io::Errno::NOSYS) => {
                 let st = fstat(dir.as_fd()).map_err(|e| Error::io(path, e.into()))?;
-                let file_id = FileId::from_stat(&st);
-                Ok((
-                    file_id,
-                    ScanContext {
-                        has_birth_time: false,
-                        use_statx: false,
-                    },
-                ))
+                let root_id = FileId::from_stat(&st);
+                Ok(ScanContext {
+                    root_id,
+                    has_birth_time: false,
+                    use_statx: false,
+                })
             }
             Err(e) => Err(Error::io(path, e.into())),
         }
@@ -153,7 +150,9 @@ mod other {
     use super::*;
 
     #[derive(Debug, Clone)]
-    pub(crate) struct ScanContext;
+    pub(crate) struct ScanContext {
+        pub(crate) root_id: FileId,
+    }
 
     // These platforms support `stat.st_birthtime`
     const HAS_BIRTH_TIME: bool = cfg!(any(
@@ -178,10 +177,10 @@ mod other {
         }
     }
 
-    pub(crate) fn read_root(dir: &Dir, path: &Path) -> Result<(FileId, ScanContext)> {
+    pub(crate) fn read_root(dir: &Dir, path: &Path) -> Result<ScanContext> {
         let stat = fstat(dir.as_fd()).map_err(|e| Error::io(path, e.into()))?;
-        let file_id = FileId::from_stat(&stat);
-        Ok((file_id, ScanContext))
+        let root_id = FileId::from_stat(&stat);
+        Ok(ScanContext { root_id })
     }
 }
 #[cfg(not(target_os = "linux"))]
